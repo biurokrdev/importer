@@ -398,6 +398,7 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
             }
 
             PreserveNoteProperties(origMain, targetMain);
+            PreserveEditProtection(origMain, targetMain, target);
 
             target.Save();
         }
@@ -437,6 +438,59 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
         if (endnoteFmt != null)
             settings.AppendChild(new EndnoteDocumentWideProperties(new NumberingFormat { Val = endnoteFmt }));
         settings.Save();
+    }
+
+    /// <summary>
+    /// Ochrona przed edycją oryginału (bug 14134544): dokument oznaczony w Wordzie jako tylko do
+    /// odczytu (w:documentProtection z enforcement, w:writeProtection, „Oznacz jako ostateczny”)
+    /// otwiera się w edytorze w trybie read-only, ale eksport („Pobierz”) regenerował settings.xml
+    /// BEZ tych elementów — pobrany plik był w Wordzie edytowalny. Przenosimy je 1:1 (edytor i tak
+    /// nie mógł zmienić treści), włącznie z docProps/custom.xml dla _MarkAsFinal.
+    /// </summary>
+    private static void PreserveEditProtection(MainDocumentPart origMain, MainDocumentPart targetMain, WordprocessingDocument target)
+    {
+        var origSettings = origMain.DocumentSettingsPart?.Settings;
+        var protection = origSettings?.GetFirstChild<DocumentProtection>();
+        var enforced = protection != null && protection.Enforcement?.Value == true
+            && protection.Edit != null && protection.Edit.Value != DocumentProtectionValues.None;
+        var writeProtection = origSettings?.GetFirstChild<WriteProtection>();
+        var writeProtected = writeProtection != null
+            && (writeProtection.Recommended?.Value == true
+                || !string.IsNullOrEmpty(writeProtection.Hash?.Value)
+                || !string.IsNullOrEmpty(writeProtection.HashValue?.Value));
+
+        if (enforced || writeProtected)
+        {
+            var settingsPart = targetMain.DocumentSettingsPart ?? targetMain.AddNewPart<DocumentSettingsPart>();
+            settingsPart.Settings ??= new Settings();
+            var settings = settingsPart.Settings;
+            // Kolejność CT_Settings: writeProtection jest PIERWSZYM elementem; documentProtection
+            // stoi przed defaultTabStop/characterSpacingControl (i przed compat).
+            if (writeProtected && settings.GetFirstChild<WriteProtection>() == null)
+                settings.PrependChild((WriteProtection)writeProtection!.CloneNode(true));
+            if (enforced && settings.GetFirstChild<DocumentProtection>() == null)
+            {
+                var clone = (DocumentProtection)protection!.CloneNode(true);
+                OpenXmlElement? before = settings.GetFirstChild<DefaultTabStop>()
+                    ?? (OpenXmlElement?)settings.GetFirstChild<CharacterSpacingControl>()
+                    ?? settings.GetFirstChild<Compatibility>();
+                if (before != null) settings.InsertBefore(clone, before);
+                else settings.AppendChild(clone);
+            }
+            settings.Save();
+        }
+
+        // „Oznacz jako ostateczny” — flaga na poziomie pakietu (docProps/custom.xml).
+        var origCustom = (origMain.OpenXmlPackage as WordprocessingDocument)?.CustomFilePropertiesPart;
+        var markedFinal = origCustom?.Properties?.Elements<DocumentFormat.OpenXml.CustomProperties.CustomDocumentProperty>()
+            .Any(p => p.Name?.Value == "_MarkAsFinal"
+                      && (string.Equals(p.VTBool?.Text, "true", StringComparison.OrdinalIgnoreCase) || p.VTBool?.Text == "1")) == true;
+        if (markedFinal && target.CustomFilePropertiesPart == null)
+        {
+            var part = target.AddCustomFilePropertiesPart();
+            using var src = origCustom!.GetStream(FileMode.Open, FileAccess.Read);
+            part.FeedData(src);
+        }
     }
 
     /// <summary>

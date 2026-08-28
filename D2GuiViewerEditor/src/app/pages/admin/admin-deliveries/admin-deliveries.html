@@ -125,6 +125,21 @@
                         <span class="detail-label">Szczegóły</span>
                         <div class="detail-actions-buttons">
                           <button class="dl-btn dl-btn-sm"
+                                  [class.loading]="downloadingId() === d.deliveryId"
+                                  [disabled]="downloadingId() === d.deliveryId"
+                                  title="Pobierz plik wysłany pod adres odbiorcy (snapshot z chwili „Zakończ”, zweryfikowany SHA-256)"
+                                  (click)="downloadFile(d, $event)">
+                            @if (downloadingId() === d.deliveryId) {
+                              <span class="spinner-sm"></span>
+                            } @else {
+                              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                <polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+                              </svg>
+                            }
+                            Pobierz plik
+                          </button>
+                          <button class="dl-btn dl-btn-sm"
                                   title="Kopiuj link do edycji (Master/Version ID z wysyłki) do schowka"
                                   (click)="copyEditLink(d, $event)">
                             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">

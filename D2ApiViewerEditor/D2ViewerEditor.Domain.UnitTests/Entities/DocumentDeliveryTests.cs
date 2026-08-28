@@ -24,6 +24,35 @@ public class DocumentDeliveryTests
             retentionWindow: window ?? TimeSpan.FromHours(24));
 
     [Test]
+    public void RefreshSnapshot_OnHeldJob_ShouldReplaceSizeAndHash()
+    {
+        var delivery = CreateValid();
+        delivery.BeginInlineAttempt();
+        delivery.HoldAfterFailedInlineAttempt("timeout");
+
+        delivery.RefreshSnapshot(999, "0123ABCD");
+
+        delivery.SnapshotSizeBytes.Should().Be(999);
+        delivery.SnapshotSha256.Should().Be("0123ABCD");
+        delivery.SnapshotObjectName.Should().Be("deliveries/abc", "nazwa obiektu się nie zmienia — nadpisujemy w miejscu");
+    }
+
+    [Test]
+    public void RefreshSnapshot_OnSendingOrTerminalJob_ShouldThrow()
+    {
+        var sending = CreateValid();
+        sending.BeginInlineAttempt();
+        var act1 = () => sending.RefreshSnapshot(1, "AA");
+        act1.Should().Throw<InvalidOperationException>();
+
+        var sent = CreateValid();
+        sent.BeginInlineAttempt();
+        sent.MarkSent();
+        var act2 = () => sent.RefreshSnapshot(1, "AA");
+        act2.Should().Throw<InvalidOperationException>();
+    }
+
+    [Test]
     public void Create_WithValidArgs_ShouldStartPendingWithDeadline()
     {
         var delivery = CreateValid();

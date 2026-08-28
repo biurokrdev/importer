@@ -48,6 +48,8 @@ export class AdminDeliveriesComponent implements OnInit, OnDestroy {
   actionError = signal<string | null>(null);
   retryingId = signal<string | null>(null);
   cancelingId = signal<string | null>(null);
+  /** deliveryId, którego snapshot jest właśnie pobierany („Pobierz plik"). */
+  downloadingId = signal<string | null>(null);
   notice = signal<string | null>(null);
   expandedId = signal<string | null>(null);
 
@@ -182,6 +184,52 @@ export class AdminDeliveriesComponent implements OnInit, OnDestroy {
   /** Czy dla zadania jest jakakolwiek akcja w toku (blokuje przyciski w wierszu). */
   isBusy(item: DeliveryListItem): boolean {
     return this.retryingId() === item.deliveryId || this.cancelingId() === item.deliveryId;
+  }
+
+  /**
+   * „Pobierz plik" — dokładnie te bajty, które poszły (pójdą) pod adres odbiorcy: snapshot zadania
+   * (`deliveries/{id}`), nie bieżąca v2 dokumentu. Nazwa pliku z nagłówka API nie jest dostępna
+   * bez eksponowania Content-Disposition w CORS, więc nadajemy ją po stronie klienta.
+   */
+  downloadFile(item: DeliveryListItem, event: Event): void {
+    event.stopPropagation();
+    if (this.downloadingId()) return;
+    this.downloadingId.set(item.deliveryId);
+    this.actionError.set(null);
+    this.storage.downloadDeliveryFile(item.deliveryId).subscribe({
+      next: (blob) => {
+        const mime = blob.type || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+        const name = `wyslany_${this.shortId(item.documentId)}_${this.shortId(item.deliveryId)}${this.extensionFor(mime)}`;
+        this.triggerDownload(blob, name, mime);
+        this.downloadingId.set(null);
+      },
+      error: (err) => {
+        this.downloadingId.set(null);
+        const msg = err?.error?.error ?? err?.message ?? 'Nie udało się pobrać wysłanego pliku.';
+        this.actionError.set(`Pobieranie wysłanego pliku nie powiodło się: ${msg}`);
+      }
+    });
+  }
+
+  private extensionFor(mimeType: string): string {
+    if (mimeType.includes('wordprocessingml')) return '.docx';
+    if (mimeType === 'application/msword') return '.doc';
+    if (mimeType === 'application/pdf') return '.pdf';
+    return '.docx';
+  }
+
+  private triggerDownload(blob: Blob, fileName: string, mimeType: string): void {
+    const url = URL.createObjectURL(new Blob([blob], { type: mimeType }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 200);
   }
 
   resume(item: DeliveryListItem, event: Event): void {

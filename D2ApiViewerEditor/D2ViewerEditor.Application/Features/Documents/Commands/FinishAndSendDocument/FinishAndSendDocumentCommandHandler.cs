@@ -87,6 +87,15 @@ public class FinishAndSendDocumentCommandHandler
             if (delivery is null)
                 return Result<FinishAndSendResult>.Failure("Nie znaleziono zadania wysyłki do ponowienia");
 
+            // Ponowne „Zakończ" na wstrzymanym zadaniu: użytkownik mógł zmienić dokument — snapshot
+            // (to, co wyśle worker przy retry i co admin pobierze jako „wysłany plik") musi być tym
+            // samym, co próba inline poniżej. Dotąd snapshot zostawał z pierwszego „Zakończ".
+            if (active is not null)
+            {
+                await _storage.UploadRawAsync(delivery.SnapshotObjectName, request.Content, document.MimeType, cancellationToken);
+                delivery.RefreshSnapshot(request.Content.Length, Convert.ToHexString(SHA256.HashData(request.Content)));
+            }
+
             return await AttemptInlineDeliveryAsync(document, delivery, request.Content, cancellationToken);
         }
         catch (OperationCanceledException)

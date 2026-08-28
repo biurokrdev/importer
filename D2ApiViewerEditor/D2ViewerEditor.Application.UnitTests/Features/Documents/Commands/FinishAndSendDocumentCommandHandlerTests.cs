@@ -222,6 +222,47 @@ public class FinishAndSendDocumentCommandHandlerTests
     }
 
     [Test]
+    public async Task Handle_WhenReusingHeldJob_ShouldRefreshSnapshotToNewContent()
+    {
+        // Po nieudanej próbie inline użytkownik poprawia dokument i klika „Zakończ" ponownie:
+        // snapshot (to, co pobierze admin i co wyśle worker przy retry) MUSI być nową treścią.
+        var document = BuildDocumentWithEditableVersion(out var versionId,
+            "{\"returnUrl\":\"https://example.com/cb\"}");
+        var oldContent = new byte[] { 1, 1, 1 };
+        var held = DocumentDelivery.Create(
+            id: Guid.NewGuid(), documentId: document.Id, sourceVersionId: versionId,
+            snapshotObjectName: "deliveries/held", snapshotSizeBytes: oldContent.Length,
+            snapshotSha256: Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(oldContent)),
+            recipientUrl: "https://example.com/cb", createdBy: "User", correlationId: Guid.NewGuid(),
+            retentionWindow: TimeSpan.FromHours(24));
+        held.BeginInlineAttempt();
+        held.HoldAfterFailedInlineAttempt("timeout");
+
+        _documentRepo.Setup(r => r.GetByIdWithVersionsAsync(document.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(document);
+        _deliveryRepo.Setup(r => r.GetActiveByDocumentIdAsync(document.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(held);
+        _deliveryRepo.Setup(r => r.GetByIdAsync(held.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(held);
+        DeliveryDispatch? sent = null;
+        _sender.Setup(s => s.SendAsync(It.IsAny<DeliveryDispatch>(), It.IsAny<CancellationToken>()))
+            .Callback<DeliveryDispatch, CancellationToken>((d, _) => sent = d)
+            .ReturnsAsync(DeliveryResult.Succeeded());
+
+        var newContent = new byte[] { 9, 9, 9, 9 };
+        var result = await _handler.Handle(
+            new FinishAndSendDocumentCommand(document.Id, versionId, newContent, "User"), CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue(result.Error);
+        var expectedSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(newContent));
+        _storage.Verify(s => s.UploadRawAsync("deliveries/held", newContent, DocxMime, It.IsAny<CancellationToken>()), Times.Once);
+        held.SnapshotSha256.Should().Be(expectedSha);
+        held.SnapshotSizeBytes.Should().Be(newContent.Length);
+        sent!.Sha256.Should().Be(expectedSha, "próba inline i snapshot dla workera to te same bajty");
+        _deliveryRepo.Verify(r => r.AddAsync(It.IsAny<DocumentDelivery>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
     public async Task Handle_WithoutReturnUrl_ShouldFail()
     {
         var document = BuildDocumentWithEditableVersion(out var versionId, metadata: null);

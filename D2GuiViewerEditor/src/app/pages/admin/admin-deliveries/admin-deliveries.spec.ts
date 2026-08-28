@@ -18,7 +18,7 @@ function item(status: DeliveryStatus, id = 'd1'): DeliveryListItem {
 describe('AdminDeliveriesComponent — Anuluj / Wznów / autoodświeżanie', () => {
   let fixture: ComponentFixture<AdminDeliveriesComponent>;
   let component: AdminDeliveriesComponent;
-  let storage: { getDeliveries: ReturnType<typeof vi.fn>; retryDelivery: ReturnType<typeof vi.fn>; cancelDelivery: ReturnType<typeof vi.fn>; updateDeliveryRecipientUrl: ReturnType<typeof vi.fn>; };
+  let storage: { getDeliveries: ReturnType<typeof vi.fn>; retryDelivery: ReturnType<typeof vi.fn>; cancelDelivery: ReturnType<typeof vi.fn>; updateDeliveryRecipientUrl: ReturnType<typeof vi.fn>; downloadDeliveryFile: ReturnType<typeof vi.fn>; };
   let navigateSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
@@ -27,6 +27,7 @@ describe('AdminDeliveriesComponent — Anuluj / Wznów / autoodświeżanie', () 
       retryDelivery: vi.fn(() => of({ deliveryId: 'd1', status: 'Pending' as DeliveryStatus })),
       cancelDelivery: vi.fn(() => of({ deliveryId: 'd1', status: 'Cancelled' as DeliveryStatus })),
       updateDeliveryRecipientUrl: vi.fn(() => of({ deliveryId: 'd1', recipientUrl: 'https://new.example.com', status: 'Pending' as DeliveryStatus })),
+      downloadDeliveryFile: vi.fn(() => of(new Blob(['docx'], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }))),
     };
     navigateSpy = vi.fn();
     await TestBed.configureTestingModule({
@@ -184,5 +185,31 @@ describe('AdminDeliveriesComponent — Anuluj / Wznów / autoodświeżanie', () 
     component.ngOnDestroy();
     // brak błędu = sub zamknięty; podwójne destroy bezpieczne
     expect(() => component.ngOnDestroy()).not.toThrow();
+  });
+
+  it('„Pobierz plik” pobiera SNAPSHOT zadania (deliveries/{id}/download), nie wersję dokumentu, i nazywa plik .docx', () => {
+    const trigger = vi.spyOn(component as any, 'triggerDownload').mockImplementation(() => undefined);
+    const ev = { stopPropagation: vi.fn() } as unknown as Event;
+
+    component.downloadFile(item('Sent', 'delivery-1234'), ev);
+
+    expect(storage.downloadDeliveryFile).toHaveBeenCalledWith('delivery-1234');
+    expect(trigger).toHaveBeenCalledTimes(1);
+    const [, fileName, mime] = trigger.mock.calls[0] as [Blob, string, string];
+    expect(fileName).toMatch(/^wyslany_.*\.docx$/);
+    expect(mime).toContain('wordprocessingml');
+    expect(component.downloadingId()).toBeNull();
+    expect((ev.stopPropagation as unknown as ReturnType<typeof vi.fn>)).toHaveBeenCalled();
+  });
+
+  it('błąd pobrania snapshotu trafia do actionError (baner), a stan „pobieranie” jest zdejmowany', () => {
+    storage.downloadDeliveryFile = vi.fn(() => throwError(() => ({ error: { error: 'plik jest niespójny' } })));
+    vi.spyOn(component as any, 'triggerDownload').mockImplementation(() => undefined);
+
+    component.downloadFile(item('Sent', 'd9'), { stopPropagation: vi.fn() } as unknown as Event);
+
+    expect(component.downloadingId()).toBeNull();
+    expect(component.actionError()).toContain('plik jest niespójny');
+    expect(component.error()).toBeNull();
   });
 });

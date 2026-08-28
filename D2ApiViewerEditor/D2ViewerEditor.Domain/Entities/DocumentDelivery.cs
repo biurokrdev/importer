@@ -137,6 +137,27 @@ public class DocumentDelivery
         UpdatedAt = DateTime.UtcNow;
     }
 
+    /// <summary>
+    /// Podmienia metadane snapshotu po ponownym „Zakończ" na WSTRZYMANYM zadaniu (po nieudanej próbie
+    /// inline użytkownik poprawił dokument i kliknął „Zakończ" jeszcze raz). Handler nadpisuje obiekt
+    /// <see cref="SnapshotObjectName"/> nową treścią; bez tej metody wysyłka inline szła z nową treścią,
+    /// a późniejszy retry workera — ze STARYM snapshotem (i starym skrótem).
+    /// </summary>
+    public void RefreshSnapshot(long snapshotSizeBytes, string snapshotSha256)
+    {
+        if (IsTerminal || Status == DeliveryStatus.Sending)
+            throw new InvalidOperationException(
+                "Snapshot można odświeżyć tylko dla zadania oczekującego lub wstrzymanego po nieudanej próbie");
+        if (string.IsNullOrWhiteSpace(snapshotSha256))
+            throw new ArgumentException("Snapshot hash nie może być pusty", nameof(snapshotSha256));
+        if (snapshotSizeBytes <= 0)
+            throw new ArgumentException("Snapshot musi mieć dodatni rozmiar", nameof(snapshotSizeBytes));
+
+        SnapshotSizeBytes = snapshotSizeBytes;
+        SnapshotSha256 = snapshotSha256;
+        UpdatedAt = DateTime.UtcNow;
+    }
+
     public void MarkSent()
     {
         Status = DeliveryStatus.Sent;

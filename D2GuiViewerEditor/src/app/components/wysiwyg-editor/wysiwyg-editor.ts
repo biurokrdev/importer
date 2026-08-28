@@ -3624,6 +3624,11 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     // „nieoczekiwany efekt wizualny" i nie ruszał kursora. Poza tabelą jak Word:
     // Tab z kolapsowaną karetką W ŚRODKU bloku wstawia znak tabulacji; wcięcie tylko
     // na początku bloku lub przy zaznaczeniu. Shift+Tab — outdent jak dotąd.
+    if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.shiftKey) {
+      const dir = e.key === 'ArrowRight' ? 'right' : 'left';
+      setTimeout(() => this._escapeTabCarrier(dir), 0);
+    }
+
     if (e.key === 'Tab') {
       e.preventDefault();
       if (this._handleTableTab(e.shiftKey)) return;
@@ -3696,6 +3701,11 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       const newRow = this._appendTableRowLike(table);
       this._focusTableCell(newRow.cells[0]);
       this.onContentChange();
+      // Bug 14185486: Tab jest obsługiwany w keydown z preventDefault — nie ma zdarzenia
+      // `input`, więc nic nie planowało repaginacji; nowe wiersze przy dolnej krawędzi rozciągały
+      // stronę (tabela i stopka poza kartką) aż do następnej edycji. Jak ENTER: repaginacja
+      // na najbliższą klatkę.
+      this._flushPaginateSoon();
       return true;
     }
 
@@ -3760,7 +3770,10 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     const range = sel.getRangeAt(0);
     const span = document.createElement('span');
     // Exact reader attribute string — stylesheet rules match [style*='min-width:2em'].
-    span.setAttribute('style', 'display:inline-block;min-width:2em');
+    // white-space:pre + tab-size:2em (bug 14182165): glif \t wypełnia cały nośnik, więc
+    // podświetlenie zaznaczenia maluje się na nim jak w Wordzie (bez tego \t zapadał się do
+    // zera i w zaznaczeniu była 2-emowa przerwa).
+    span.setAttribute('style', 'display:inline-block;min-width:2em;white-space:pre;tab-size:2em');
     // Atomic like a Word tab: without this, a TRAILING tab's \t is collapsible whitespace
     // and Chrome canonicalizes the caret to BEFORE the span — typing after Tab at the end
     // of a paragraph landed before the tab ("Tab does nothing"). contenteditable=false makes
@@ -3777,6 +3790,74 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     sel.addRange(caret);
     this.savedSelection = caret.cloneRange();
     this.onContentChange();
+    // Wstawienie węzła nie generuje `input` — akapit mógł się zawinąć, strona urosnąć.
+    this._schedulePaginate('tab-insert');
+  }
+
+  /**
+   * Bug 14178141: strzałki wchodziły DO ŚRODKA nośnika tabulatora (contenteditable=false,
+   * tekst \t) — reader owija nośnik edytowalnym spanem runu i Chrome tworzy w nim pozycję
+   * karetki, dla której `getClientRects()` jest puste: karetka znikała aż do wpisania znaku.
+   * Po ruchu strzałką (i po kliknięciu) karetka wewnątrz nośnika jest przenoszona ZA/PRZED niego.
+   */
+  private _escapeTabCarrier(direction: 'left' | 'right'): void {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
+    const range = sel.getRangeAt(0);
+    const node = range.startContainer;
+    const isCarrier = (n: Node | null | undefined): n is HTMLElement =>
+      !!n && n.nodeType === Node.ELEMENT_NODE && (n as Element).tagName === 'SPAN'
+      && (n as Element).getAttribute('contenteditable') === 'false' && /^\t?$/.test(n.textContent ?? '');
+    let carrier: HTMLElement | null = null;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const c = node.parentElement?.closest('span[contenteditable="false"]') ?? null;
+      if (isCarrier(c)) carrier = c;
+    } else {
+      // Pozycja „(span runu, offset)” tuż ZA/PRZED nośnikiem: kontener jest edytowalny, ale Chrome
+      // nie liczy dla niej prostokąta (karetka niewidoczna) — to właśnie przypadek z importu.
+      const el = node as Element;
+      const adjacent = direction === 'right' ? el.childNodes[range.startOffset - 1] : el.childNodes[range.startOffset];
+      if (isCarrier(adjacent)) carrier = adjacent;
+      else if (isCarrier(el)) carrier = el as HTMLElement;
+    }
+    if (!carrier) return;
+    const editor = this.getActiveEditor();
+    if (!editor || !editor.contains(carrier)) return;
+    // Span runu zawierający TYLKO nośnik — wychodzimy poza niego: pozycja między spanami sąsiednich
+    // runów ma prostokąt liczony z tekstu obok.
+    let edge: Node = carrier;
+    while (edge.parentElement && edge.parentElement !== editor && edge.parentElement.tagName === 'SPAN'
+      && edge.parentElement.childNodes.length === 1) {
+      edge = edge.parentElement;
+    }
+    // Pozycja „(akapit, indeks)” między spanami też nie ma prostokąta — celujemy w NAJBLIŻSZY
+    // węzeł tekstowy za/przed nośnikiem (w obrębie bloku), z pominięciem treści nieedytowalnej.
+    const block = (carrier.closest('p,li,td,th,h1,h2,h3,h4,h5,h6,div') as HTMLElement | null) ?? editor;
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => (n.parentElement?.closest('[contenteditable="false"]') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
+    let target: Text | null = null;
+    if (direction === 'right') {
+      walker.currentNode = edge;
+      const n = walker.nextNode();
+      if (n && !edge.contains(n)) target = n as Text;
+    } else {
+      walker.currentNode = edge;
+      const n = walker.previousNode();
+      if (n && !edge.contains(n)) target = n as Text;
+    }
+    const out = document.createRange();
+    if (target) {
+      out.setStart(target, direction === 'right' ? 0 : target.length);
+    } else if (direction === 'right') {
+      out.setStartAfter(edge);
+    } else {
+      out.setStartBefore(edge);
+    }
+    out.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(out);
+    this.savedSelection = out.cloneRange();
   }
 
   /** Sąsiedni fragment tej samej logicznej tabeli (podział między strony), ±1 w kolejności DOM. */

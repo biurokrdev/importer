@@ -192,14 +192,17 @@
   white-space: pre-wrap;
 }
 
-/* Nośnik tabulatora (reader: span z literalnym \t, min-width:2em) — pod odziedziczonym
-   pre-wrap literalny tab renderowałby się jako skok do stopu i zmieniał szerokość boksu;
-   normal przywraca dotychczasowe 2em (znak \t w DOM zostaje — round-trip nietknięty).
-   !important: the leader-path carrier arrives with inline white-space:pre, which would
-   beat this rule and render the literal \t as a real tab jump on top of the 2em box. */
+/* Nośnik tabulatora (reader/GUI: span z literalnym \t, min-width:2em, contenteditable=false).
+   Bug 14182165: pod `white-space:normal` znak \t zapadał się do zera i podświetlenie
+   zaznaczenia miało 2-emową przerwę na każdym tabie. `pre` + `tab-size:2em`: inline-block ma
+   własny line box liczony od 0, więc skok tabu = dokładnie 2em (= min-width) — szerokość boksu
+   bez zmian, a glif wypełnia nośnik i maluje się w zaznaczeniu jak w Wordzie. Znak \t w DOM
+   zostaje — round-trip nietknięty. !important spójnie z dotychczasową regułą (nośnik ścieżki
+   leadera przychodzi z inline white-space:pre). */
 .editor-content span[style*='min-width:2em'],
 .page-overflow-content span[style*='min-width:2em'] {
-  white-space: normal !important;
+  white-space: pre !important;
+  tab-size: 2em;
 }
 
 /* Rozkład interlinii jak w Wordzie (ADR-0085, koryguje ADR-0079): Word kotwiczy zawartość
@@ -829,7 +832,8 @@ span.docx-tab-leader[data-leader='heavy']::after {
 
 :is(.header-editor-content, .footer-editor-content, .header-display, .footer-display)
   span[style*='min-width:2em'] {
-  white-space: normal !important;
+  white-space: pre !important;
+  tab-size: 2em;
 }
 
 :is(.editor-content, .header-editor-content, .footer-editor-content) .editor-image-wrapper:hover {
@@ -1816,7 +1820,8 @@ body.image-moving * {
 
 /* Nośnik tabulatora w przypisie — jak w body: pod pre-wrap literalny \t skakałby do stopu. */
 .footnote-item-content span[style*='min-width:2em'] {
-  white-space: normal !important;
+  white-space: pre !important;
+  tab-size: 2em;
 }
 
 /* Pole daty AUTO-aktualizowane (ADR-0084): atomowy inline (contenteditable=false z readera/

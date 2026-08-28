@@ -11,6 +11,7 @@ using D2ViewerEditor.Application.Features.Documents.Commands.RestoreDocumentVers
 using D2ViewerEditor.Application.Features.Documents.Commands.SaveDocumentVersion;
 using D2ViewerEditor.Application.Features.Documents.Commands.UploadDocument;
 using D2ViewerEditor.Application.Features.Documents.Queries.GetDeliveriesByStatus;
+using D2ViewerEditor.Application.Features.Documents.Queries.GetDeliverySnapshotContent;
 using D2ViewerEditor.Application.Features.Documents.Queries.GetDeliveryStatus;
 using D2ViewerEditor.Application.Features.Documents.Queries.GetDocument;
 using D2ViewerEditor.Application.Features.Documents.Commands.UpdateDocumentVersion;
@@ -423,6 +424,31 @@ public class DocumentStorageController : BaseApiController
         return result.IsSuccess
             ? Ok(result.Value)
             : NotFound(new { error = result.Error });
+    }
+
+    /// <summary>
+    /// Pobranie pliku wysłanego (lub czekającego na wysyłkę) pod adres odbiorcy — niezmienny snapshot
+    /// zadania wysyłki zamrożony przy „Zakończ" (BR-012), z weryfikacją SHA-256. Panel admina:
+    /// „Pliki do wysłania" → „Pobierz plik". To NIE jest bieżąca v2 dokumentu.
+    /// </summary>
+    /// <param name="deliveryId">GUID zadania wysyłki</param>
+    [HttpGet("deliveries/{deliveryId:guid}/download")]
+    [Authorize(Policy = AuthorizationPolicies.RequireAppAdmin)]
+    [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> DownloadDeliverySnapshot(Guid deliveryId)
+    {
+        var result = await Mediator.Send(new GetDeliverySnapshotContentQuery(deliveryId));
+
+        if (result.IsNotFound)
+            return NotFound(new { error = result.Error });
+        if (!result.IsSuccess)
+            return Conflict(new { error = result.Error });
+
+        var dto = result.Value!;
+        Response.Headers["X-Snapshot-Sha256"] = dto.Sha256;
+        return File(dto.Content, dto.MimeType, dto.FileName);
     }
 
     /// <summary>

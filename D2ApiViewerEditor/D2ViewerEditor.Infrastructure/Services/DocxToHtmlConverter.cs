@@ -3610,7 +3610,7 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
             else
             {
                 // Atomic like ConvertRunChildToHtml's TabChar carrier (caret/Backspace parity).
-                html.Append("<span style=\"display:inline-block;min-width:2em;white-space:pre;\" contenteditable=\"false\">\t</span>");
+                html.Append("<span style=\"display:inline-block;min-width:2em;white-space:pre;tab-size:2em;\" contenteditable=\"false\">\t</span>");
             }
             html.Append("<span class=\"docx-tab-text\" style=\"white-space:pre;\">")
                 .Append(segments[k])
@@ -4805,7 +4805,10 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
                 // contenteditable=false: a Word tab is atomic. Without it a TRAILING tab's \t is
                 // collapsible whitespace and Chrome moves the caret before the span — typing after
                 // a tab at the end of a paragraph landed before it (and Backspace left a 2em ghost).
-                return "<span style=\"display:inline-block;min-width:2em;\" contenteditable=\"false\">\t</span>";
+                // white-space:pre + tab-size:2em (bug 14182165): glif tabulatora wypełnia cały nośnik, więc
+                // podświetlenie zaznaczenia maluje się na nim jak w Wordzie (dotąd \t zapadał się do
+                // zera i w zaznaczeniu była 2-emowa przerwa).
+                return "<span style=\"display:inline-block;min-width:2em;white-space:pre;tab-size:2em;\" contenteditable=\"false\">\t</span>";
             case Drawing drawing:
                 return ConvertDrawingToHtml(drawing, document, sourcePart);
             case Picture picture:

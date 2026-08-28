@@ -324,6 +324,16 @@ export class DocumentStorageService {
   }
 
   /**
+   * Plik wysłany (lub czekający na wysyłkę) pod adres odbiorcy — niezmienny snapshot zadania
+   * zamrożony przy „Zakończ" (BR-012), zweryfikowany SHA-256 po stronie API. To NIE jest bieżąca
+   * wersja edytowalna dokumentu (ta mogła się zmienić po zakończeniu). Panel admina, tylko Administrator.
+   * @param deliveryId - GUID zadania wysyłki
+   */
+  downloadDeliveryFile(deliveryId: string): Observable<Blob> {
+    return this.http.get(`${this.apiUrl}/deliveries/${deliveryId}/download`, { responseType: 'blob' });
+  }
+
+  /**
    * Ręczne anulowanie zadania wysyłki (Pending / RetryScheduled) — przechodzi w stan Cancelled.
    * @param deliveryId - GUID zadania wysyłki
    */
