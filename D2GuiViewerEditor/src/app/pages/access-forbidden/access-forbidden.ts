@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, ChangeDetectionStrategy } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
 /**
@@ -11,6 +11,7 @@ import { RouterLink } from '@angular/router';
   standalone: true,
   imports: [RouterLink],
   templateUrl: './access-forbidden.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './access-forbidden.scss',
 })
 export class AccessForbiddenComponent {}

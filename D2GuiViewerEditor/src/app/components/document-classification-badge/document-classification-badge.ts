@@ -1,4 +1,4 @@
-import { Component, computed, input } from '@angular/core';
+import { Component, computed, input, ChangeDetectionStrategy } from '@angular/core';
 
 /**
  * Presentational security label for a document's classification (from metadata).
@@ -14,6 +14,7 @@ import { Component, computed, input } from '@angular/core';
   selector: 'd2-document-classification-badge',
   standalone: true,
   templateUrl: './document-classification-badge.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './document-classification-badge.scss'
 })
 export class DocumentClassificationBadgeComponent {

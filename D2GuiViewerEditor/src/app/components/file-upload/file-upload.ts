@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FileUpload as FileUploadService, ZipUploadResponse } from '../../services/file-upload';
 
@@ -6,6 +6,7 @@ import { FileUpload as FileUploadService, ZipUploadResponse } from '../../servic
   selector: 'd2-file-upload',
   imports: [CommonModule],
   templateUrl: './file-upload.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './file-upload.scss',
 })
 export class FileUploadComponent {

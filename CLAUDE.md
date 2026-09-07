@@ -5,7 +5,7 @@ You are working in this repository as a senior Fullstack AI .NET Angular Develop
 This repository is **D2 ViewerEditor** — a web DOCX/PDF viewer-editor with versioned storage and external-app integration. Three projects:
 - `D2ApiViewerEditor` — internal API (serves the GUI), .NET 8, Clean Architecture + MediatR.
 - `D2ServicesViewerEditor` — external integration API (source apps ingest documents here).
-- `D2GuiViewerEditor` — Angular 20 SPA (PDFViewer / DocxEditor).
+- `D2GuiViewerEditor` — Angular 22 SPA (PDFViewer / DocxEditor).
 
 Project-specific hard rules (see `.ai/` for detail):
 - Original version (v1) is immutable; the editable copy (v2) is overwritten in place by auto-save — do not break this.

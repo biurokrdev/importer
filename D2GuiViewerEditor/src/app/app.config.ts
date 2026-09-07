@@ -4,11 +4,13 @@ import {
   inject,
   provideAppInitializer,
   provideBrowserGlobalErrorListeners,
+  provideZoneChangeDetection,
 } from '@angular/core';
 import { provideRouter } from '@angular/router';
 import {
   provideHttpClient,
   withInterceptors,
+  withXhr,
 } from '@angular/common/http';
 import {
   MSAL_INSTANCE,
@@ -32,11 +34,15 @@ import { primeApiToken } from './core/auth/api-token-primer';
 
 export const appConfig: ApplicationConfig = {
   providers: [
+    // Angular 21+ nie dostarcza już zone-based change detection domyślnie. Aplikacja opiera się
+    // na Zone.js (`import 'zone.js'` w main.ts, edytor woła detekcję z callbacków DOM/setTimeout),
+    // więc rejestrujemy je jawnie. Przejście na zoneless to osobne zadanie.
+    provideZoneChangeDetection(),
     provideBrowserGlobalErrorListeners(),
     provideRouter(routes),
 
     // apiToken (functional) attaches the ID token to API calls; httpError handles errors.
-    provideHttpClient(withInterceptors([apiTokenInterceptor, httpErrorInterceptor])),
+    provideHttpClient(withXhr(), withInterceptors([apiTokenInterceptor, httpErrorInterceptor])),
 
     // MSAL (Entra ID) — auth config comes from MSAL_CUSTOM_CONFIG (Doc2 runtime config.json),
     // provided at bootstrap in main.ts with build-time environment fallback.

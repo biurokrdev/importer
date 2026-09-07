@@ -6,6 +6,7 @@ import { DocumentEditorComponent } from './document-editor';
 import { DocumentService, OpenDocumentError } from '../../services/document.service';
 import { DocumentStorageService } from '../../services/document-storage.service';
 import { BuildInfoService } from '../../core/services/build-info.service';
+import { buildInfoStub } from '../../testing/build-info.stub';
 import { DocumentNavigationService } from '../../core/services/document-navigation.service';
 import { LastHttpErrorService } from '../../core/services/last-http-error.service';
 import { MsalService } from '@azure/msal-angular';
@@ -38,7 +39,7 @@ describe('DocumentEditorComponent — ESC zamyka boczny panel', () => {
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -121,7 +122,7 @@ describe('DocumentEditorComponent — przełączanie doku tabela ↔ wyszukiwani
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -182,7 +183,7 @@ describe('DocumentEditorComponent — widoczność przycisku „Zakończ" (canFi
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -228,7 +229,7 @@ describe('DocumentEditorComponent — ESC zamyka edycję nagłówka/stopki', () 
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -301,7 +302,7 @@ describe('DocumentEditorComponent — koordynacja panelu Nagłówek/Stopka z Fin
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -569,7 +570,7 @@ describe('DocumentEditorComponent — dialog hasła: anulowanie (Problem 1)', ()
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: navigateSpy } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -702,7 +703,7 @@ describe('DocumentEditorComponent — rozmiar strony (PageSize round-trip)', () 
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -779,7 +780,7 @@ describe('DocumentEditorComponent — „Ustaw jako domyślne" akapitu (Doc2-PAR
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -844,7 +845,7 @@ describe('DocumentEditorComponent — pozycja menu kontekstowego (Doc2-UI-006)',
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -947,7 +948,7 @@ describe('DocumentEditorComponent — flow „Zakończ" (synchroniczna wysyłka)
         { provide: DocumentStorageService, useValue: storageMock },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -1237,7 +1238,7 @@ describe('DocumentEditorComponent — „Pobierz oryginał dokumentu"', () => {
         { provide: DocumentStorageService, useValue: storageMock },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -1304,7 +1305,7 @@ describe('DocumentEditorComponent — dialog hasła', () => {
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -1367,7 +1368,7 @@ describe('DocumentEditorComponent — dialog hasła wyzwalany przy konwersji', (
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -1423,7 +1424,7 @@ describe('DocumentEditorComponent — globalne skróty edycji (Ctrl+Z/Y/X/C/V)',
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -1595,7 +1596,7 @@ describe('DocumentEditorComponent — otwarcie PDF z edytora → podgląd (/view
         { provide: DocumentNavigationService, useValue: { navigateToDocument } },
         { provide: Router, useValue: router },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -1655,7 +1656,7 @@ describe('DocumentEditorComponent — otwarcie DOCX z edytora → nowy dokument 
         { provide: DocumentNavigationService, useValue: { navigateToEditableDocument, navigateToDocument: vi.fn() } },
         { provide: Router, useValue: { navigate: vi.fn() } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -1723,7 +1724,7 @@ describe('DocumentEditorComponent — kontekst tabeli: strony, martwy DOM, deter
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();
@@ -1876,7 +1877,7 @@ describe('DocumentEditorComponent — malarz formatów', () => {
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();

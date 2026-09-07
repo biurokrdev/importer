@@ -7,7 +7,6 @@ import {
   SimpleChanges,
   signal,
   HostListener, ChangeDetectionStrategy } from '@angular/core';
-import { CommonModule } from '@angular/common';
 import { PageMargins } from '../../models/document.model';
 import { CSS_PX_PER_CM } from '../../core/utils/units.util';
 
@@ -35,7 +34,7 @@ export interface RulerColumnSegment {
 @Component({
   selector: 'd2-ruler',
   standalone: true,
-  imports: [CommonModule],
+  imports: [],
   templateUrl: './ruler.html',
   styleUrl: './ruler.scss',
   // OnPush (ADR-0108 r.9): pionowa linijka jest renderowana PER STRONA, więc 128-stronicowy

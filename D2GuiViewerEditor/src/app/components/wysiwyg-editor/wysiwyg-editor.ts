@@ -14,9 +14,9 @@ import {
   ViewChildren,
   QueryList,
   ViewEncapsulation,
-  input
+  input,
+  ChangeDetectionStrategy
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import {
@@ -185,9 +185,10 @@ interface PageColumnBand {
 @Component({
   selector: 'd2-wysiwyg-editor',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [FormsModule],
   templateUrl: './wysiwyg-editor.html',
   styleUrl: './wysiwyg-editor.scss',
+  changeDetection: ChangeDetectionStrategy.Eager,
   encapsulation: ViewEncapsulation.None
 })
 export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {

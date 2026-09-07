@@ -7,7 +7,8 @@
   computed,
   HostListener,
   OnInit,
-  OnDestroy
+  OnDestroy,
+  ChangeDetectionStrategy
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -105,6 +106,7 @@ const READ_ONLY_PROTECTED_MESSAGE =
     ImagePropertiesPanelComponent
   ],
   templateUrl: './document-editor.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './document-editor.scss'
 })
 export class DocumentEditorComponent implements OnInit, OnDestroy {
@@ -1894,8 +1896,11 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
    *  - gdy żaden panel nie jest otwarty, ESC nie robi nic (brak skutków ubocznych).
    * Listener jest na `document`, bo panel może nie mieć focusu (karetka w edytorze).
    */
+  // Angular 21 (typeCheckHostBindings) typuje $event dla pseudo-zdarzenia z modyfikatorem
+  // klawisza (`keydown.escape`) jako `Event`, nie `KeyboardEvent` — handler i tak używa wyłącznie
+  // `defaultPrevented`/`preventDefault()`, więc szerszy typ nic nie zabiera.
   @HostListener('document:keydown.escape', ['$event'])
-  onEscapeKeydown(event: KeyboardEvent): void {
+  onEscapeKeydown(event: Event): void {
     if (event.defaultPrevented) return;
     if (this.isAnyDialogOpen() || this.showContextMenu()) return;
 

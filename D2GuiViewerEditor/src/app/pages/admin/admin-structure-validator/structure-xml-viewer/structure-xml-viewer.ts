@@ -7,7 +7,6 @@ import {
   computed,
   signal,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import {
   XmlViewLine,
@@ -32,7 +31,7 @@ type ViewerMode = 'raw' | 'formatted';
 @Component({
   selector: 'd2-structure-xml-viewer',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [FormsModule],
   templateUrl: './structure-xml-viewer.html',
   styleUrl: './structure-xml-viewer.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,

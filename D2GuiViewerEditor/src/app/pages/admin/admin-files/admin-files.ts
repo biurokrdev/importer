@@ -1,5 +1,4 @@
-import { Component, computed, inject, OnInit, signal } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { Component, computed, inject, OnInit, signal, ChangeDetectionStrategy } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { forkJoin, of, catchError, map } from 'rxjs';
@@ -8,8 +7,9 @@ import { AdminService, DocumentWithVersions, DocumentVersionListItem } from '../
 @Component({
   selector: 'd2-admin-files',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [FormsModule],
   templateUrl: './admin-files.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './admin-files.scss'
 })
 export class AdminFilesComponent implements OnInit {

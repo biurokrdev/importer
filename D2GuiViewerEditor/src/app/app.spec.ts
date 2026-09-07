@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { provideRouter } from '@angular/router';
-import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClient, withXhr } from '@angular/common/http';
 import { MsalService, MsalBroadcastService } from '@azure/msal-angular';
 import { InteractionStatus } from '@azure/msal-browser';
 import { of } from 'rxjs';
@@ -15,7 +15,7 @@ describe('App', () => {
       imports: [App],
       providers: [
         provideRouter([]),
-        provideHttpClient(),
+        provideHttpClient(withXhr()),
         // Minimal MSAL stubs: App.ngOnInit selects an active account once MSAL is idle.
         // Redirect completion now lives in MsalRedirectComponent, not App.
         {

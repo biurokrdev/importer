@@ -8,9 +8,9 @@ import {
   ViewChild,
   HostListener,
   NgZone,
+  ChangeDetectionStrategy
 } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { CommonModule } from '@angular/common';
 import { getDocument, GlobalWorkerOptions, TextLayer } from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { DocumentStorageService } from '../../services/document-storage.service';
@@ -22,8 +22,9 @@ GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 @Component({
   selector: 'd2-pdf-viewer',
   standalone: true,
-  imports: [CommonModule, RouterLink, DocumentClassificationBadgeComponent],
+  imports: [RouterLink, DocumentClassificationBadgeComponent],
   templateUrl: './pdf-viewer.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './pdf-viewer.scss',
 })
 export class PdfViewerComponent implements OnInit, OnDestroy {

@@ -1,12 +1,12 @@
-import { Component, inject, OnInit, signal } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { Component, inject, OnInit, signal, ChangeDetectionStrategy } from '@angular/core';
 import { AdminService, AdminStats } from '../../../services/admin.service';
 
 @Component({
   selector: 'd2-admin-dashboard',
   standalone: true,
-  imports: [CommonModule],
+  imports: [],
   templateUrl: './admin-dashboard.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './admin-dashboard.scss'
 })
 export class AdminDashboardComponent implements OnInit {

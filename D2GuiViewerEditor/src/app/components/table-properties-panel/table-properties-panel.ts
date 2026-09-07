@@ -1,5 +1,4 @@
-import { Component, EventEmitter, Input, Output, signal } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { Component, EventEmitter, Input, Output, signal, ChangeDetectionStrategy } from '@angular/core';
 import {
   TableBorderLineStyle,
   TableBorderScope,
@@ -20,8 +19,9 @@ import { BorderTargetInfo } from '../../core/utils/table-style.util';
 @Component({
   selector: 'd2-table-properties-panel',
   standalone: true,
-  imports: [CommonModule],
+  imports: [],
   templateUrl: './table-properties-panel.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './table-properties-panel.scss'
 })
 export class TablePropertiesPanelComponent {

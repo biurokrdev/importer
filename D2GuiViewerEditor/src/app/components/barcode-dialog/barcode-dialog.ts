@@ -1,13 +1,13 @@
-import { Component, EventEmitter, Output, signal, inject } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { Component, EventEmitter, Output, signal, inject, ChangeDetectionStrategy } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { BarcodeService, BarcodeResponse } from '../../services/barcode.service';
 
 @Component({
   selector: 'd2-barcode-dialog',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [FormsModule],
   templateUrl: './barcode-dialog.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './barcode-dialog.scss'
 })
 export class BarcodeDialogComponent {

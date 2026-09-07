@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { Component, EventEmitter, Input, Output, ChangeDetectionStrategy } from '@angular/core';
 
 /**
  * Side panel surfacing the header/footer editing controls — the previous
@@ -14,6 +14,7 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
   selector: 'd2-header-footer-panel',
   standalone: true,
   templateUrl: './header-footer-panel.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './header-footer-panel.scss',
 })
 export class HeaderFooterPanelComponent {

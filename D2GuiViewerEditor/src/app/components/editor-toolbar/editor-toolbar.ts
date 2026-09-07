@@ -7,9 +7,9 @@ import {
   computed,
   effect,
   inject,
-  HostListener
+  HostListener,
+  ChangeDetectionStrategy
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { EditorCommand, EditorState, HeadingLevel, DocumentStyle } from '../../models/document.model';
 import { FontProviderService } from '../../services/font-provider.service';
@@ -135,8 +135,9 @@ const DEFAULT_WORD_STYLES: DocumentStyle[] = [
 @Component({
   selector: 'd2-editor-toolbar',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [FormsModule],
   templateUrl: './editor-toolbar.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './editor-toolbar.scss'
 })
 export class EditorToolbarComponent {

@@ -5,6 +5,7 @@ import { DocumentEditorComponent } from './document-editor';
 import { DocumentService } from '../../services/document.service';
 import { DocumentStorageService } from '../../services/document-storage.service';
 import { BuildInfoService } from '../../core/services/build-info.service';
+import { buildInfoStub } from '../../testing/build-info.stub';
 import { MsalService } from '@azure/msal-angular';
 
 const msalStub = { instance: { getActiveAccount: () => null, getAllAccounts: () => [] } };
@@ -29,7 +30,7 @@ describe('DocumentEditorComponent — mini-toolbar nie kradnie kliknięć', () =
         { provide: DocumentStorageService, useValue: {} },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();

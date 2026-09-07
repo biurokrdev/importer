@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, DestroyRef, signal } from '@angular/core';
+import { Component, OnInit, inject, DestroyRef, signal, ChangeDetectionStrategy } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterOutlet } from '@angular/router';
 import { MsalService, MsalBroadcastService } from '@azure/msal-angular';
@@ -24,6 +24,7 @@ import { primeApiToken } from './core/auth/api-token-primer';
   // Shell flex layout lives in global styles.scss (under `d2-root`): the routed
   // page components are inserted by <router-outlet> and don't inherit this
   // component's encapsulation attributes, so sizing them here would not apply.
+  changeDetection: ChangeDetectionStrategy.Eager,
   styles: [`
     :host {
       display: flex;

@@ -6,6 +6,7 @@ import { DocumentEditorComponent } from './document-editor';
 import { DocumentService } from '../../services/document.service';
 import { DocumentStorageService } from '../../services/document-storage.service';
 import { BuildInfoService } from '../../core/services/build-info.service';
+import { buildInfoStub } from '../../testing/build-info.stub';
 import { MsalService } from '@azure/msal-angular';
 import { SaveDocumentRequest } from '../../models/document.model';
 
@@ -37,7 +38,7 @@ describe('DocumentEditorComponent — zapis przypisów', () => {
         },
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: ActivatedRoute, useValue: { queryParams: of({}) } },
-        { provide: BuildInfoService, useValue: {} },
+        { provide: BuildInfoService, useValue: buildInfoStub() },
         { provide: MsalService, useValue: msalStub },
       ],
     }).compileComponents();

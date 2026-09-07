@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, Output, computed, signal } from '@angular/core';
+import { Component, EventEmitter, Input, Output, computed, signal, ChangeDetectionStrategy } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 /**
@@ -51,6 +51,7 @@ export interface ImageSelectionState {
   standalone: true,
   imports: [FormsModule],
   templateUrl: './image-properties-panel.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './image-properties-panel.scss',
 })
 export class ImagePropertiesPanelComponent {

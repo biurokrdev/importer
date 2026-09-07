@@ -7,7 +7,6 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
 import { finalize, forkJoin, switchMap, tap } from 'rxjs';
@@ -41,7 +40,7 @@ interface XmlViewerContent {
 @Component({
   selector: 'd2-admin-structure-validator',
   standalone: true,
-  imports: [CommonModule, FormsModule, StructureXmlViewerComponent],
+  imports: [FormsModule, StructureXmlViewerComponent],
   templateUrl: './admin-structure-validator.html',
   styleUrl: './admin-structure-validator.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
