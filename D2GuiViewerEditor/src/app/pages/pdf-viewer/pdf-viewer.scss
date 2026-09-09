@@ -349,3 +349,31 @@ $page-shadow:   0 2px 12px rgba(0, 0, 0, 0.2);
   pointer-events: none;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
 }
+
+// Strona, której pdf.js nie umiał narysować — placeholder z treścią błędu zamiast białej kartki.
+.pdf-page-wrapper.pdf-page-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  border: 1px dashed #c00;
+}
+
+.pdf-page-error-box {
+  max-width: 80%;
+  padding: 16px 20px;
+  text-align: center;
+  color: #c00;
+}
+
+.pdf-page-error-title {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+
+.pdf-page-error-detail {
+  margin: 0;
+  font-size: 12px;
+  color: #7a1c1c;
+  word-break: break-word;
+}

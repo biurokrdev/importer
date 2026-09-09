@@ -172,7 +172,8 @@ export class DashboardComponent {
           )
         ).subscribe({
           next: ({ masterId, versionId }) => {
-            this.documentNavigation.navigateToEditableDocument(masterId, versionId);
+            // Plik z dysku → edytor pokaże „Otwarto dokument: <nazwa>" (stan nawigacji, nie URL).
+            this.documentNavigation.navigateToEditableDocument(masterId, versionId, { openedFileName: file.name });
           },
           error: (err) => {
             this.isLoading.set(false);

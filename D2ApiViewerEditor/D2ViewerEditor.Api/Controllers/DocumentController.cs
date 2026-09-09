@@ -1,4 +1,5 @@
 ﻿using D2ViewerEditor.Application.Common;
+using D2ViewerEditor.Application.Features.Documents.Commands.GeneratePdfPreview;
 using D2ViewerEditor.Application.Features.Documents.Commands.SaveDocument;
 using D2ViewerEditor.Application.Features.Documents.Commands.SignDocument;
 using D2ViewerEditor.Application.Features.Documents.Commands.UploadImage;
@@ -113,7 +114,48 @@ public class DocumentController : BaseApiController
     }
 
     /// <summary>
-    /// Eksportuje dokument do PDF (konwersja przez DOCX)
+    /// „Generuj PDF": zamienia BIEŻĄCY stan edytora na PDF (edytor → DOCX → zewnętrzna usługa
+    /// konwertująca → PDF) i zwraca gotowy plik. Nic nie utrwala — to podgląd, nie zapis, więc
+    /// nie dotyka ani oryginału (v1), ani wersji edytowalnej (v2).
+    ///
+    /// Uwaga: konwersja DOCX→PDF jest obecnie ATRAPĄ (mock klienta usługi zewnętrznej) — plik
+    /// jest prawdziwym PDF-em, ale odwzorowuje tylko tekst dokumentu. Patrz
+    /// <c>IDocxToPdfConversionService</c>.
+    ///
+    /// </summary>
+    [HttpPost("generate-pdf")]
+    [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> GeneratePdf([FromBody] SaveDocumentRequest request, CancellationToken cancellationToken)
+    {
+        var command = new GeneratePdfPreviewCommand(
+            request?.Html ?? string.Empty,
+            request?.OriginalFileName,
+            request?.Metadata,
+            request?.Header,
+            request?.Footer,
+            request?.Margins,
+            request?.PageSize,
+            request?.SectionHeadersFooters,
+            request?.Footnotes,
+            request?.Endnotes,
+            request?.MasterId,
+            request?.FootnoteNumberFormat,
+            request?.EndnoteNumberFormat
+        );
+
+        var result = await Mediator.Send(command, cancellationToken);
+
+        return result.Match<IActionResult>(
+            onSuccess: pdf => File(pdf.PdfBytes, "application/pdf", pdf.FileName),
+            onFailure: error => BadRequest(new { error })
+        );
+    }
+
+    /// <summary>
+    /// Historyczny stub eksportu do PDF. Zachowany bez zmian (kontrakt 501 ma test) —
+    /// działającą ścieżką jest <see cref="GeneratePdf"/> (<c>POST /api/document/generate-pdf</c>).
+    /// Do wycofania razem z jego testem, gdy potwierdzimy brak konsumentów.
     /// </summary>
     [HttpPost("export-pdf")]
     public IActionResult ExportToPdf([FromBody] SaveDocumentRequest request)

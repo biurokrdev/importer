@@ -81,7 +81,8 @@ describe('DashboardComponent openFile — .doc support', () => {
       expect.objectContaining({ name: 'umowa.doc', mimeType: 'application/msword' })
     );
     expect(saveDocumentVersion).toHaveBeenCalledWith('master-1', { content: 'ZmFrZQ==' });
-    expect(documentNavigation.navigateToEditableDocument).toHaveBeenCalledWith('master-1', 'version-1');
+    // Nazwa pliku z dysku jedzie do edytora (stan nawigacji) → toast „Otwarto dokument: umowa.doc".
+    expect(documentNavigation.navigateToEditableDocument).toHaveBeenCalledWith('master-1', 'version-1', { openedFileName: 'umowa.doc' });
     expect(component.errorMessage()).toBeNull();
   });
 

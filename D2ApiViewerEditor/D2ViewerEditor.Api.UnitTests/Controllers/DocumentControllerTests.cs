@@ -1,5 +1,6 @@
-using D2ViewerEditor.Api.Controllers;
+﻿using D2ViewerEditor.Api.Controllers;
 using D2ViewerEditor.Application.Common;
+using D2ViewerEditor.Application.Features.Documents.Commands.GeneratePdfPreview;
 using D2ViewerEditor.Application.Features.Documents.Commands.SaveDocument;
 using D2ViewerEditor.Application.Features.Documents.Commands.UploadImage;
 using D2ViewerEditor.Application.Features.Documents.Queries.GetNewDocument;
@@ -250,6 +251,48 @@ public class DocumentControllerTests
 
         // Assert
         result.Should().BeOfType<OkObjectResult>();
+    }
+
+    [Test]
+    public async Task GeneratePdf_ShouldReturnPdfFile()
+    {
+        // Arrange — do komendy ma trafić stan edytora 1:1 (łącznie z MasterId dla pass-through).
+        var masterId = Guid.NewGuid();
+        var request = new SaveDocumentRequest
+        {
+            Html = "<p>Bieżący stan edytora</p>",
+            OriginalFileName = "umowa.docx",
+            MasterId = masterId
+        };
+        GeneratePdfPreviewCommand? captured = null;
+        _mediator.Send(Arg.Any<GeneratePdfPreviewCommand>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                captured = call.Arg<GeneratePdfPreviewCommand>();
+                return Result<GeneratePdfPreviewResult>.Success(
+                    new GeneratePdfPreviewResult(new byte[] { 0x25, 0x50, 0x44, 0x46 }, "umowa.pdf"));
+            });
+
+        // Act
+        var result = await _controller.GeneratePdf(request, CancellationToken.None);
+
+        // Assert
+        var file = result.Should().BeOfType<FileContentResult>().Subject;
+        file.ContentType.Should().Be("application/pdf");
+        file.FileDownloadName.Should().Be("umowa.pdf");
+        captured!.Html.Should().Be(request.Html);
+        captured.MasterId.Should().Be(masterId);
+    }
+
+    [Test]
+    public async Task GeneratePdf_WhenConversionFails_ShouldReturnBadRequest()
+    {
+        _mediator.Send(Arg.Any<GeneratePdfPreviewCommand>(), Arg.Any<CancellationToken>())
+            .Returns(Result<GeneratePdfPreviewResult>.Failure("Usługa konwersji do PDF jest niedostępna."));
+
+        var result = await _controller.GeneratePdf(new SaveDocumentRequest { Html = "<p>x</p>" }, CancellationToken.None);
+
+        result.Should().BeOfType<BadRequestObjectResult>();
     }
 
     [Test]

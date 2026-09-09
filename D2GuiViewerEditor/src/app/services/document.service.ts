@@ -69,6 +69,19 @@ export class DocumentService {
   }
 
   /**
+   * „Generuj PDF": wysyła BIEŻĄCY stan edytora (ten sam request co zapis) i dostaje z powrotem
+   * ten sam dokument w formacie PDF. Backend składa z niego DOCX i oddaje plik zewnętrznej
+   * usłudze konwertującej. Operacja jest czysto odczytowa — nie nadpisuje wersji edytowalnej.
+   *
+   * Zwraca surowe bajty (nie Blob): odbiorcą jest pdf.js, który i tak chce `Uint8Array`.
+   */
+  generatePdf(request: SaveDocumentRequest): Observable<ArrayBuffer> {
+    return this.http.post(`${this.apiUrl}/generate-pdf`, request, {
+      responseType: 'arraybuffer'
+    }).pipe(catchError(this.handleError));
+  }
+
+  /**
    * Tworzy nowy pusty dokument
    */
   newDocument(): Observable<DocumentContent> {

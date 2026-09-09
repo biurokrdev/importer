@@ -3,6 +3,7 @@ using D2ViewerEditor.Infrastructure.Persistence;
 using D2ViewerEditor.Infrastructure.Persistence.Repositories;
 using D2ViewerEditor.Infrastructure.Services;
 using D2ViewerEditor.Infrastructure.Services.Delivery;
+using D2ViewerEditor.Infrastructure.Services.PdfConversion;
 using D2ViewerEditor.Infrastructure.Services.StructureInspection;
 using Google.Apis.Auth.OAuth2;
 using Google.Cloud.Storage.V1;
@@ -30,6 +31,9 @@ public static class DependencyInjection
         services.AddScoped<IDocxToHtmlConverter, DocxToHtmlConverter>();
         services.AddScoped<IHtmlToDocxConverter, HtmlToDocxConverter>();
         services.AddScoped<IDigitalSignatureService, DigitalSignatureService>();
+        // ATRAPA konwersji DOCX→PDF („Generuj PDF"). Podmiana na klienta HTTP prawdziwej usługi
+        // zewnętrznej = zamiana tej jednej linii (implementacja stateless → singleton wystarczy).
+        services.AddSingleton<IDocxToPdfConversionService, MockDocxToPdfConversionService>();
 
         services.AddStructureInspection(configuration);
 

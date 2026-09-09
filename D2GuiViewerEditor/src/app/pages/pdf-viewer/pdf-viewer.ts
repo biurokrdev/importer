@@ -167,21 +167,66 @@ export class PdfViewerComponent implements OnInit, OnDestroy {
       { root: container.closest('.pdf-scroll-area'), threshold: 0.1 }
     );
 
-    for (let pageNum = 1; pageNum <= this.pdfDoc.numPages; pageNum++) {
-      const wrapper = document.createElement('div');
-      wrapper.className = 'pdf-page-wrapper';
-      wrapper.dataset['page'] = String(pageNum);
-      container.appendChild(wrapper);
-      this.intersectionObserver.observe(wrapper);
-      await this.renderPage(pageNum, wrapper);
+    try {
+      for (let pageNum = 1; pageNum <= this.pdfDoc.numPages; pageNum++) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'pdf-page-wrapper';
+        wrapper.dataset['page'] = String(pageNum);
+        container.appendChild(wrapper);
+        this.intersectionObserver.observe(wrapper);
+        try {
+          await this.renderPage(pageNum, wrapper);
+        } catch (err) {
+          // Strony renderujemy sekwencyjnie — bez tego jeden błąd (np. nieobsługiwany obiekt na
+          // stronie N) urywał pętlę: strona N zostawała białym prostokątem, N+1… w ogóle nie
+          // powstawały, a „Renderowanie stron…" wisiało w nieskończoność, bez żadnego komunikatu.
+          // Błąd ma być WIDOCZNY (placeholder na stronie + konkretny wyjątek w konsoli), a reszta
+          // dokumentu ma się wyrenderować.
+          console.error(`[PdfViewer] Nie udało się wyrenderować strony ${pageNum}/${this.pdfDoc.numPages}:`, err);
+          this.showPageError(wrapper, pageNum, err);
+        }
+      }
+    } finally {
+      this.isRendering.set(false);
     }
+  }
 
-    this.isRendering.set(false);
+  /** Odrzuca po `ms`, gdy `promise` nie rozstrzygnie się w czasie — komunikat niesie nazwę etapu. */
+  private awaitWithTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label}: brak odpowiedzi pdf.js przez ${Math.round(ms / 1000)} s — renderowanie strony przerwane`)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  }
+
+  /** Placeholder w miejscu strony, której pdf.js nie umiał narysować — z treścią błędu. */
+  private showPageError(wrapper: HTMLDivElement, pageNum: number, err: unknown): void {
+    wrapper.innerHTML = '';
+    wrapper.classList.add('pdf-page-error');
+    if (!wrapper.style.height) {
+      wrapper.style.minHeight = '200px';
+    }
+    const box = document.createElement('div');
+    box.className = 'pdf-page-error-box';
+    const title = document.createElement('p');
+    title.className = 'pdf-page-error-title';
+    title.textContent = `Nie udało się wyrenderować strony ${pageNum}.`;
+    const detail = document.createElement('p');
+    detail.className = 'pdf-page-error-detail';
+    detail.textContent = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    box.append(title, detail);
+    wrapper.appendChild(box);
   }
 
   private async renderPage(pageNum: number, wrapper: HTMLDivElement): Promise<void> {
-    const page = await this.pdfDoc!.getPage(pageNum);
+    // Watchdog na każdy etap: pdf.js potrafi zawiesić się bez wyjątku (worker/dekoder obrazu/font
+    // na konkretnej stronie) — wtedy „Renderowanie stron…" wisiało bez końca i bez żadnego śladu.
+    // Po przekroczeniu limitu strona dostaje placeholder z nazwą etapu, a pętla idzie dalej.
+    const t0 = performance.now();
+    const page = await this.awaitWithTimeout(this.pdfDoc!.getPage(pageNum), 30_000, `getPage(${pageNum})`);
     const viewport = page.getViewport({ scale: this.scale() });
+    const tPage = performance.now();
 
     // Wrapper: position context for absolutely-positioned children.
     // Must set position:relative inline — Angular ViewEncapsulation scoping
@@ -197,7 +242,15 @@ export class PdfViewerComponent implements OnInit, OnDestroy {
     canvas.width  = viewport.width;
     canvas.style.display = 'block';
     wrapper.appendChild(canvas);
-    await page.render({ canvas, viewport }).promise;
+    const renderTask = page.render({ canvas, viewport });
+    try {
+      await this.awaitWithTimeout(renderTask.promise, 60_000, `render(${pageNum})`);
+    } catch (err) {
+      // Zawieszony/nieudany render: zwolnij zadanie, żeby nie trzymało workera dla kolejnych stron.
+      renderTask.cancel();
+      throw err;
+    }
+    const tRender = performance.now();
 
     // PDF.js v5 TextLayer puts spans *directly* into the container element (no
     // intermediate div is created). It also calls setLayerDimensions(container)
@@ -219,11 +272,14 @@ export class PdfViewerComponent implements OnInit, OnDestroy {
     wrapper.appendChild(textContainer);
 
     const textLayer = new TextLayer({
-      textContentSource: await page.getTextContent(),
+      textContentSource: await this.awaitWithTimeout(page.getTextContent(), 30_000, `getTextContent(${pageNum})`),
       container: textContainer,
       viewport,
     });
-    await textLayer.render();
+    await this.awaitWithTimeout(textLayer.render(), 30_000, `textLayer(${pageNum})`);
+    // Jedna linia diagnostyki per strona — przy zgłoszeniu „strona N biała/wisi" od razu widać,
+    // który etap trwał i ile (bez włączania trybu debug pdf.js).
+    console.debug(`[PdfViewer] strona ${pageNum}/${this.pdfDoc!.numPages}: getPage ${Math.round(tPage - t0)} ms, render ${Math.round(tRender - tPage)} ms, tekst ${Math.round(performance.now() - tRender)} ms`);
 
     // Collect text nodes for search
     const walker = document.createTreeWalker(textContainer, NodeFilter.SHOW_TEXT);

@@ -377,6 +377,19 @@ export class DocumentStorageService {
    * @param mimeType - Typ MIME
    * @returns Blob
    */
+  /**
+   * Bajty → Base64 (odwrotność `base64ToBlob`). Kodowanie porcjami — `String.fromCharCode(...bytes)`
+   * na całym pliku przekracza limit argumentów dla dokumentów rzędu setek KB.
+   */
+  bytesToBase64(bytes: Uint8Array): string {
+    const chunk = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
   base64ToBlob(base64: string, mimeType: string): Blob {
     const byteCharacters = atob(base64);
     const byteNumbers = new Array(byteCharacters.length);

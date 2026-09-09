@@ -43,7 +43,7 @@ import {
   Endnote
 } from '../../models/document.model';
 import { BuildInfoService } from '../../core/services/build-info.service';
-import { DocumentNavigationService } from '../../core/services/document-navigation.service';
+import { DocumentNavigationService, MIME_PDF, OPENED_FILE_NAME_STATE_KEY } from '../../core/services/document-navigation.service';
 import { LastHttpErrorService } from '../../core/services/last-http-error.service';
 import { NotificationService } from '../../core/services/notification.service';
 import { FontProviderService } from '../../services/font-provider.service';
@@ -241,6 +241,15 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
    * never the edited working copy.
    */
   readonly canDownloadOriginal = computed(() => this.loadedFromDisk() || this.userDownload());
+
+  // ── „Generuj PDF" ───────────────────────────────────────────────────────────
+  /** „Generuj PDF" w toku — blokuje ponowne kliknięcie pozycji menu. */
+  readonly isGeneratingPdf = signal<boolean>(false);
+  /**
+   * Gotowy podgląd, którego okna przeglądarka nie pozwoliła otworzyć automatycznie (gest kliknięcia
+   * wygasł podczas konwersji). Sterowanie paskiem z przyciskiem „Otwórz podgląd PDF".
+   */
+  readonly pendingPdfPreviewUrl = signal<string | null>(null);
 
   /**
    * Mirror of documents.metadata.showSaveState (inverse-default true). When false, the
@@ -698,7 +707,7 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
     ).subscribe(({ masterId, versionId }) => {
       this.documentVersionId.set(versionId ?? null);
       this.readOnly.set(!versionId);
-      this.loadFromStorage(masterId!, versionId ?? null);
+      this.loadFromStorage(masterId!, versionId ?? null, this.consumeOpenedFileName());
     });
 
     // Zalogowany użytkownik z MSAL (konto aktywne ustawiane w App po zakończeniu interakcji).
@@ -893,12 +902,28 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
   private static readonly PDF_MIME = 'application/pdf';
 
   /**
+   * Zdejmuje ze stanu nawigacji nazwę pliku wczytanego z dysku (patrz
+   * `DocumentNavigationService.navigateToEditableDocument`). Konsumowane JEDNORAZOWO —
+   * `history.state` przeżywa F5, więc bez wyczyszczenia toast wracałby przy każdym odświeżeniu.
+   */
+  private consumeOpenedFileName(): string | null {
+    const state = window.history.state as Record<string, unknown> | null;
+    const name = state?.[OPENED_FILE_NAME_STATE_KEY];
+    if (typeof name !== 'string' || !name) return null;
+    const { [OPENED_FILE_NAME_STATE_KEY]: _consumed, ...rest } = state!;
+    window.history.replaceState(rest, '');
+    return name;
+  }
+
+  /**
    * Ładuje dokument z bazy.
    * - Tryb edycji (versionId): ładuje WSKAZANĄ wersję edytowalną (Krok 3).
    * - Tryb read-only (brak versionId): ładuje wersję BAZOWĄ — oryginał (Krok 2, bardzo ważne!).
    * PDF nie jest obsługiwany w edytorze DOCX → przekierowanie do /viewer.
+   * `openedFileName` (ze stanu nawigacji) = dokument właśnie wczytany z dysku → po konwersji
+   * toast „Otwarto dokument: <nazwa>"; wejście z aplikacji zewnętrznej / odświeżenie — bez toastu.
    */
-  private loadFromStorage(masterId: string, versionId: string | null): void {
+  private loadFromStorage(masterId: string, versionId: string | null, openedFileName: string | null = null): void {
     this.isLoading.set(true);
     this.errorMessage.set(null);
     this.documentMasterId.set(masterId);
@@ -947,7 +972,7 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
       next: ({ file, fileName }) => {
         // Konwersja przez /open (z dekrypcją/detekcją .doc). Plik z hasłem → dialog hasła
         // pojawia się też w tej ścieżce (otwarcie z dashboardu / odświeżenie edytora).
-        this._convertAndLoad(file, fileName);
+        this._convertAndLoad(file, fileName, undefined, !!openedFileName, openedFileName ?? undefined);
       },
       error: (err) => {
         if (err?.handled) {
@@ -1112,7 +1137,8 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
         )
       ).subscribe({
         next: ({ masterId, versionId }) => {
-          this.documentNavigation.navigateToEditableDocument(masterId, versionId);
+          // Nazwa pliku w stanie nawigacji → loadFromStorage ogłosi „Otwarto dokument: <nazwa>".
+          this.documentNavigation.navigateToEditableDocument(masterId, versionId, { openedFileName: file.name });
         },
         error: (err) => {
           this.isLoading.set(false);
@@ -1170,7 +1196,7 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
    * dialog hasła pojawia się w OBU ścieżkach (wcześniej tylko przy otwieraniu z dysku).
    * Plik zabezpieczony hasłem → dialog + ponowienie z tym samym plikiem i hasłem.
    */
-  private _convertAndLoad(file: File, fileName: string, password?: string, announce = false): void {
+  private _convertAndLoad(file: File, fileName: string, password?: string, announce = false, displayName?: string): void {
     this.isLoading.set(true);
     this.errorMessage.set(null);
 
@@ -1189,7 +1215,8 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
           // (także ponownym) wczytaniu tego samego pliku.
           this.showInfo(READ_ONLY_PROTECTED_MESSAGE);
         } else if (announce) {
-          this.showSuccess(`Otwarto dokument: ${fileName}`);
+          // displayName = prawdziwa nazwa z dysku; fileName bywa techniczne („dokument.docx" ze storage).
+          this.showSuccess(`Otwarto dokument: ${displayName ?? fileName}`);
         }
         this.isLoading.set(false);
       },
@@ -1199,7 +1226,7 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
 
         // Plik zabezpieczony hasłem — pokaż dialog i ponów (z tym samym plikiem + hasłem).
         if (code === 'PASSWORD_REQUIRED' || code === 'WRONG_PASSWORD') {
-          this.openPasswordDialog(pwd => this._convertAndLoad(file, fileName, pwd, announce), code === 'WRONG_PASSWORD');
+          this.openPasswordDialog(pwd => this._convertAndLoad(file, fileName, pwd, announce, displayName), code === 'WRONG_PASSWORD');
           return;
         }
 
@@ -1482,6 +1509,94 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
         this.showError('Nie udało się pobrać oryginału dokumentu.');
       }
     });
+  }
+
+  /**
+   * „Generuj PDF": wysyła do API BIEŻĄCY stan edytora (nie oryginał v1 i nie ostatnio zapisaną
+   * wersję v2), backend oddaje ten sam dokument jako PDF, a ten trafia do systemu DOKŁADNIE tą
+   * samą drogą co plik PDF wczytany ze strony startowej (upload → dokument PDF v1) i otwiera się
+   * w podglądzie PDF aplikacji (`/viewer?masterId=`) — w NOWYM oknie, edytor zostaje nietknięty.
+   *
+   * Okno otwieramy DOPIERO, gdy plik jest gotowy — żadnej pustej karty czekającej na wynik.
+   * Przeglądarka pozwala na `window.open` po asynchronicznym HTTP, dopóki trwa „transient user
+   * activation" kliknięcia (Chrome/Firefox: ~5 s). Gdy konwersja trwa dłużej i popup zostanie
+   * zablokowany, pokazujemy pasek z przyciskiem „Otwórz podgląd PDF" — kliknięcie w niego to
+   * świeży gest użytkownika, więc okno otworzy się na pewno. Nigdy nie nawigujemy karty edytora.
+   */
+  generatePdf(): void {
+    this.showMenu.set(false);
+    if (this.isGeneratingPdf()) return;
+
+    const request = this.buildSaveRequest();
+    if (!request.html || !request.html.trim()) {
+      this.showError('Dokument jest pusty — nie ma czego pokazać w PDF.');
+      return;
+    }
+
+    const pdfName = `${request.originalFileName.replace(/\.docx?$/i, '') || 'dokument'}.pdf`;
+    this.pendingPdfPreviewUrl.set(null);
+
+    this.isGeneratingPdf.set(true);
+    this.isLoading.set(true);
+    this.documentService.generatePdf(request).pipe(
+      switchMap((buffer) => {
+        if (!buffer || buffer.byteLength === 0) {
+          throw new Error('Usługa konwersji zwróciła pusty plik PDF.');
+        }
+        // Ta sama ścieżka co upload PDF z dysku (dashboard): name + mimeType + Base64.
+        return this.documentStorageService.uploadDocument({
+          name: pdfName,
+          mimeType: MIME_PDF,
+          content: this.documentStorageService.bytesToBase64(new Uint8Array(buffer)),
+        });
+      })
+    ).subscribe({
+      next: (result) => {
+        this.isGeneratingPdf.set(false);
+        this.isLoading.set(false);
+        const url = this.documentNavigation.documentUrl(result.masterId, MIME_PDF);
+        if (!this.openPdfPreviewWindow(url)) {
+          // Popup zablokowany (gest kliknięcia wygasł w trakcie konwersji) — plik JEST gotowy,
+          // dajemy przycisk; jego kliknięcie to nowy gest i okno otworzy się bez blokady.
+          this.pendingPdfPreviewUrl.set(url);
+        }
+      },
+      error: (err) => {
+        this.isGeneratingPdf.set(false);
+        this.isLoading.set(false);
+        this.showError(err instanceof Error && err.message ? err.message : 'Nie udało się wygenerować pliku PDF.');
+      }
+    });
+  }
+
+  /** Przycisk na pasku „Podgląd PDF jest gotowy" — kliknięcie (świeży gest) otwiera okno. */
+  openPendingPdfPreview(): void {
+    const url = this.pendingPdfPreviewUrl();
+    if (!url) return;
+    if (this.openPdfPreviewWindow(url)) {
+      this.pendingPdfPreviewUrl.set(null);
+    } else {
+      this.showError('Przeglądarka blokuje wyskakujące okna dla tej strony — zezwól na nie i spróbuj ponownie.');
+    }
+  }
+
+  dismissPendingPdfPreview(): void {
+    this.pendingPdfPreviewUrl.set(null);
+  }
+
+  /**
+   * Otwiera podgląd w OSOBNYM oknie przeglądarki (nie karcie): podanie rozmiaru/pozycji w
+   * `features` sprawia, że Chrome/Edge/Firefox tworzą nowe okno zamiast karty. Zwraca false,
+   * gdy przeglądarka zablokowała popup (brak uchwytu).
+   */
+  private openPdfPreviewWindow(url: string): boolean {
+    const width = Math.round(Math.max(800, (window.screen?.availWidth ?? 1400) * 0.9));
+    const height = Math.round(Math.max(600, (window.screen?.availHeight ?? 900) * 0.9));
+    const left = Math.round(((window.screen?.availWidth ?? width) - width) / 2);
+    const top = Math.round(((window.screen?.availHeight ?? height) - height) / 2);
+    const features = `popup=yes,width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`;
+    const handle = window.open(url, '_blank', features);
+    return !!handle;
   }
 
   /** Zapisuje Blob jako plik na dysku użytkownika (wspólne dla „Pobierz dokument"/„Pobierz oryginał"). */
@@ -1902,6 +2017,7 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
   @HostListener('document:keydown.escape', ['$event'])
   onEscapeKeydown(event: Event): void {
     if (event.defaultPrevented) return;
+
     if (this.isAnyDialogOpen() || this.showContextMenu()) return;
 
     // Uzbrojony malarz formatów gaśnie pierwszy — jak w Wordzie, gdzie Esc odkłada pędzel.
