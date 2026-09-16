@@ -1,4 +1,6 @@
 import 'zone.js';
+// Zone.js podmienia globalny Promise na ZoneAwarePromise bez `Promise.try` — pdf.js ≥ 5 tego wymaga.
+import './app/core/polyfills/promise-try';
 import { bootstrapApplication } from '@angular/platform-browser';
 import { MsalRedirectComponent } from '@azure/msal-angular';
 import { appConfig } from './app/app.config';

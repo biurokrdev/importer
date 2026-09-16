@@ -19,6 +19,22 @@ import { DocumentClassificationBadgeComponent } from '../../components/document-
 // Worker jest kopiowany do katalogu dist przez angular.json (assets)
 GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 
+/**
+ * Zasoby pdf.js kopiowane przez angular.json (assets) do `/pdfjs/…`: cmapy (fonty CJK), fonty
+ * standardowe (nieosadzone Helvetica/Times/…), dekodery WASM (openjpeg = JPX/JPEG2000, jbig2,
+ * qcms = profile ICC obrazów) i profil ICC CMYK. Bez tych adresów pdf.js zgłasza
+ * „Ensure that the `wasmUrl` API parameter is provided" i obrazy JPX/JBIG2/ICC nie są dekodowane
+ * (pusta strona lub wiszący render). Gdy podane są WSZYSTKIE, pdf.js ustawia `useWorkerFetch`
+ * = worker pobiera je sam (fetch w workerze), bez callbacków przez wątek główny.
+ */
+const PDFJS_ASSET_URLS = {
+  cMapUrl: '/pdfjs/cmaps/',
+  cMapPacked: true,
+  standardFontDataUrl: '/pdfjs/standard_fonts/',
+  wasmUrl: '/pdfjs/wasm/',
+  iccUrl: '/pdfjs/iccs/',
+} as const;
+
 @Component({
   selector: 'd2-pdf-viewer',
   standalone: true,
@@ -117,7 +133,7 @@ export class PdfViewerComponent implements OnInit, OnDestroy {
         data[i] = binary.charCodeAt(i);
       }
 
-      const loadingTask = getDocument({ data });
+      const loadingTask = getDocument({ data, ...PDFJS_ASSET_URLS });
       this.pdfDoc = await loadingTask.promise;
       this.totalPages.set(this.pdfDoc.numPages);
       this.isLoading.set(false);
