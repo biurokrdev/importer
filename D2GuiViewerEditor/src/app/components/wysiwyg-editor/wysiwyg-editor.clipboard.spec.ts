@@ -55,6 +55,41 @@ describe('WysiwygEditorComponent — schowek', () => {
   }
 
   describe('kopiowanie', () => {
+    it('zdanie zaznaczone WEWNĄTRZ sformatowanego runu niesie jego font/rozmiar/kolor (i pogrubienie przodka)', () => {
+      editor.innerHTML =
+        '<p id="p"><strong><span id="run" style="font-family:\'Times New Roman\';font-size:14pt;color:#c00000">' +
+        'Pierwsze zdanie. Drugie zdanie.</span></strong></p>';
+      const text = editor.querySelector('#run')!.firstChild!;
+      const range = document.createRange();
+      range.setStart(text, 17); // „Drugie zdanie."
+      range.setEnd(text, 31);
+
+      const html = (component as any).buildClipboardHtml(range) as string;
+
+      const tmp = document.createElement('div');
+      tmp.innerHTML = html;
+      const span = tmp.querySelector('span') as HTMLElement;
+      expect(span.textContent).toBe('Drugie zdanie.');
+      expect(span.style.fontSize).toBe('14pt');
+      expect(span.style.fontFamily).toContain('Times New Roman');
+      expect(span.hasAttribute('id')).toBe(false); // bez duplikatu id po wklejeniu
+      expect(span.parentElement!.tagName).toBe('STRONG');
+      expect(tmp.querySelector('p')).toBeNull(); // nadal wklejka INLINE (nie rozcina akapitu celu)
+    });
+
+    it('span strukturalny (z klasą) nie jest traktowany jak formatowanie', () => {
+      editor.innerHTML = '<p><span class="docx-tab-text" style="left:120px;position:absolute">Tekst segmentu</span></p>';
+      const text = editor.querySelector('span')!.firstChild!;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 5);
+
+      const html = (component as any).buildClipboardHtml(range) as string;
+
+      expect(html).not.toContain('docx-tab-text');
+      expect(html).toContain('Tekst');
+    });
+
     it('częściowe zaznaczenie listy odzyskuje kontener z atrybutami numeracji', () => {
       editor.innerHTML =
         '<ol data-num-fmt="decimal" data-start="5" style="padding-left:36px;">' +
@@ -133,6 +168,17 @@ describe('WysiwygEditorComponent — schowek', () => {
       expect(p.getAttribute('style')).not.toContain('mso');
       expect(p.getAttribute('style')).not.toContain('margin');
       expect(probe.querySelector('b')!.textContent).toBe('Ważne');
+    });
+
+    it('białe znaki źródła HTML Worda nie stają się wierszami (pre-wrap): łamania w zdaniach → spacja, między blokami → precz', () => {
+      const probe = prepared(
+        '<html>\r\n<body>\r\n<!--StartFragment-->\r\n\r\n' +
+        '<p class=MsoNormal>Zdanie łamane przez Worda\r\nw środku linii, <b>pogrubienie</b>\r\n i dalej.</p>\r\n\r\n' +
+        '<p class=MsoNormal>Drugi</p>\r\n<!--EndFragment-->\r\n</body>\r\n</html>');
+
+      expect(Array.from(probe.childNodes).map(n => n.nodeName)).toEqual(['P', 'P']); // bez luźnych węzłów \n i komentarzy
+      expect(probe.querySelectorAll('p')[0].textContent).toBe('Zdanie łamane przez Worda w środku linii, pogrubienie i dalej.');
+      expect(probe.textContent).not.toMatch(/[\r\n]/);
     });
 
     it('odpakowuje nieznane tagi (o:p, font), usuwa skrypty i zdalne obrazki', () => {

@@ -40,6 +40,7 @@ import {
   stripListLabelAttributes,
   synthesizeBulletMarker,
 } from '../../core/utils/list-label.util';
+import { convertWordListParagraphs } from '../../core/utils/word-clipboard-lists.util';
 import {
   applyColumnWidths,
   buildTableGrid,
@@ -1188,6 +1189,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
    * w body kończy edycję nagłówka/stopki (dotychczasowe zachowanie).
    */
   onEditorClick(ev: MouseEvent): void {
+    if (this._toggleCheckboxFromClick(ev)) return;
     this._navigateToNoteFromRef(ev);
     this._navigateFromInternalAnchor(ev);
     this.stopEditingHeaderFooter();
@@ -3171,6 +3173,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     holder.appendChild(range.cloneContents());
 
     this.rewrapClipboardOrphans(holder, range);
+    this.rewrapInlineFormatting(holder, range);
     this.stripClipboardArtifacts(holder);
 
     const wrapper = document.createElement('div');
@@ -3226,6 +3229,29 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     });
   }
 
+  /**
+   * Zaznaczenie W CAŁOŚCI wewnątrz sformatowanego fragmentu (typowy run z DOCX:
+   * `<span style="font-family…;font-size…;color…">`, `<strong>`, link) klonuje się BEZ tych
+   * opakowań — `cloneContents` oddaje tylko to, co leży POD wspólnym przodkiem. Skopiowane
+   * zdanie traciło font/rozmiar/kolor i po wklejeniu przyjmowało formatowanie celu. Odtwarzamy
+   * łańcuch przodków inline (płytkie klony) od wspólnego przodka do bloku. Spany strukturalne
+   * (z klasą: segmenty tabulatorów, formanty, pola) nie są formatowaniem — pomijane.
+   */
+  private rewrapInlineFormatting(holder: HTMLElement, range: Range): void {
+    const INLINE_FORMAT_TAGS = new Set(['SPAN', 'B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE', 'SUB', 'SUP', 'A', 'FONT']);
+    const common = range.commonAncestorContainer;
+    let el = common instanceof Element ? common : common.parentElement;
+    while (el && INLINE_FORMAT_TAGS.has(el.tagName)) {
+      if (el.tagName !== 'SPAN' || el.classList.length === 0) {
+        const shell = el.cloneNode(false) as HTMLElement;
+        shell.removeAttribute('id');
+        while (holder.firstChild) shell.appendChild(holder.firstChild);
+        holder.appendChild(shell);
+      }
+      el = el.parentElement;
+    }
+  }
+
   /** Najbliższy kontener listy nad węzłem (tekstowym lub elementem). */
   private _closestList(node: Node): HTMLElement | null {
     const el = node instanceof Element ? node : node.parentElement;
@@ -3262,7 +3288,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
 
     const internal = tpl.content.querySelector('[data-d2-clip]');
     if (!internal) {
-      this.sanitizeExternalClipboardHtml(tpl.content);
+      this.sanitizeExternalClipboardHtml(tpl.content, html);
     }
     // Pas bezpieczeństwa także dla wklejek wewnętrznych (i starych kopii sprzed tej zmiany).
     this.stripClipboardArtifacts(tpl.content);
@@ -3280,7 +3306,11 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
    * obrazki tylko data: (CSP i tak blokuje zdalne), międzywyrazowe twarde spacje → zwykłe
    * (Word HTML jest nimi upstrzony — bez tego „rozjazdy w tekście", ADR-0083).
    */
-  private sanitizeExternalClipboardHtml(root: DocumentFragment): void {
+  private sanitizeExternalClipboardHtml(root: DocumentFragment, rawHtml = ''): void {
+    // Listy Worda to akapity `mso-list` z literalnym punktorem w treści — zamień je na ul/ol
+    // ZANIM allowlista zdejmie `mso-*` (potem nie da się ich już rozpoznać).
+    const trustedListNodes = convertWordListParagraphs(root, rawHtml, () => this._uniqueListInstanceId());
+
     const ALLOWED_TAGS = new Set([
       'P', 'DIV', 'SPAN', 'B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE', 'SUB', 'SUP', 'A',
       'UL', 'OL', 'LI', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'COL', 'COLGROUP',
@@ -3300,6 +3330,8 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       // Odpakowany/usunięty przez wcześniejszą iterację. UWAGA: nie isConnected —
       // w DocumentFragment jest zawsze false i pomijałby WSZYSTKO.
       if (!root.contains(el)) continue;
+      // Kontenery/znaczniki list zbudowane przez konwerter Worda niosą kontrakt data-* — nietykalne.
+      if (trustedListNodes.has(el)) continue;
 
       if (!ALLOWED_TAGS.has(el.tagName)) {
         // Odpakuj (o:p, font, section, article…) — treść przechodzi dalej.
@@ -3346,6 +3378,33 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     root.querySelectorAll('span').forEach(span => {
       if (span.attributes.length === 0) span.replaceWith(...Array.from(span.childNodes));
     });
+
+    // Białe znaki ŹRÓDŁA HTML: Word łamie kod co ~80 znaków (także W ŚRODKU zdań) i rozdziela
+    // akapity znakami nowej linii; kontenery treści edytora mają `white-space: pre-wrap`, więc
+    // każdy taki znak stawał się widocznym wierszem (dziura na pół strony po wklejce, zdania
+    // łamane w losowych miejscach). Normalizujemy jak parser HTML w trybie `normal`:
+    // ciąg białych znaków z nową linią → jedna spacja; węzły z samych białych znaków przy
+    // blokach (i komentarze StartFragment/EndFragment) — precz.
+    const BLOCKISH = new Set(['P', 'DIV', 'UL', 'OL', 'LI', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH',
+      'COLGROUP', 'COL', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE']);
+    const isBlockish = (n: Node | null) => n instanceof Element && BLOCKISH.has(n.tagName);
+    const junk: Node[] = [];
+    const sourceWalker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
+    for (let node = sourceWalker.nextNode(); node; node = sourceWalker.nextNode()) {
+      if (node.nodeType === Node.COMMENT_NODE) { junk.push(node); continue; }
+      const value = node.nodeValue ?? '';
+      if (/^[ \t\r\n]*$/.test(value)) {
+        const parent = node.parentNode;
+        const structural = parent === root || (isBlockish(parent) && !/^(P|LI|TD|TH|H[1-6]|DIV|BLOCKQUOTE)$/.test((parent as Element).tagName));
+        if (/[\r\n]/.test(value) && (structural || isBlockish(node.previousSibling) || isBlockish(node.nextSibling)
+          || (isBlockish(parent) && (!node.previousSibling || !node.nextSibling)))) {
+          junk.push(node);
+          continue;
+        }
+      }
+      if (/[\r\n]/.test(value)) node.nodeValue = value.replace(/[ \t]*[\r\n]+[ \t\r\n]*/g, ' ');
+    }
+    junk.forEach(n => n.parentNode?.removeChild(n));
 
     // Międzywyrazowe twarde spacje → zwykłe (jak commit przypisów, ADR-0083).
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -3561,6 +3620,16 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       return;
     }
 
+    // Backspace/Delete przy znaczniku punktora (span.list-marker, contenteditable=false):
+    // domyślnie Chrome kasuje SAM znacznik, a ensureBulletMarkers po chwili go odtwarza —
+    // „punkt wraca", a szybkie powtórzenia sklejają punkt z poprzednim i rwą listę.
+    if ((e.key === 'Backspace' || e.key === 'Delete') && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
+        && !this.readOnly && this._handleListMarkerDeletion(e.key === 'Delete')) {
+      e.preventDefault();
+      this._flushPaginateSoon();
+      return;
+    }
+
     // Cross-page caret navigation: pages are separate contenteditable elements, so the browser
     // cannot move the caret to the next/previous page with Arrow keys. At a page boundary (last/
     // first line, collapsed caret, no modifiers) move it ourselves; otherwise let the browser
@@ -3633,6 +3702,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     if (e.key === 'Tab') {
       e.preventDefault();
       if (this._handleTableTab(e.shiftKey)) return;
+      if (!this.readOnly && this._handleChecklistTab(e.shiftKey)) return;
       if (e.shiftKey) {
         this.executeCommand('outdent');
         return;
@@ -3653,6 +3723,12 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     // preventDefault — domyślny insertParagraph ma się wykonać; rAF czeka na mutację DOM.
     // Zwykłe pisanie nadal korzysta z debounce'a (_schedulePaginate) dla wydajności.
     if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // Lista pól wyboru: pusty punkt = wyjście z listy (obsłużone w całości tutaj).
+      if (!e.shiftKey && !this.readOnly && this._handleChecklistEnter()) {
+        e.preventDefault();
+        this._flushPaginateSoon();
+        return;
+      }
       // Capture the explicit inline font at the caret BEFORE the native paragraph split. The
       // new block the browser creates does not carry the inline font-family span, so typing on
       // the next line reverts to the document default (bug 13263086). Re-establish it once
@@ -3724,10 +3800,12 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
    * (P/H1-H6/LI or the contenteditable root): only zero-width/empty nodes precede it.
    * Word indents on Tab only in that position — elsewhere Tab inserts a tab character.
    */
-  private _isCaretAtBlockStart(): boolean {
+  private _isCaretAtBlockStart(ignoreListMarker = false): boolean {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return false;
     const range = sel.getRangeAt(0);
+    const isMarker = (n: Node) =>
+      ignoreListMarker && n instanceof Element && n.classList.contains('list-marker');
     const isZeroWidthOnly = (text: string | null) =>
       (text ?? '').replace(/[​‌‍﻿]/g, '') === '';
     const editor = this.getActiveEditor();
@@ -3743,6 +3821,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       const el = node as HTMLElement;
       for (let i = 0; i < range.startOffset; i++) {
         const child = el.childNodes[i];
+        if (isMarker(child)) continue;
         if (child.nodeName === 'BR' || child.nodeName === 'IMG' || !isZeroWidthOnly(child.textContent)) return false;
       }
       if (isBlock(el)) return true;
@@ -3751,6 +3830,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     // Walk up to the block, checking that every left sibling on the way is empty.
     while (node.parentNode) {
       for (let sib = node.previousSibling; sib; sib = sib.previousSibling) {
+        if (isMarker(sib)) continue;
         if (sib.nodeName === 'BR' || sib.nodeName === 'IMG' || !isZeroWidthOnly(sib.textContent)) return false;
       }
       const parent = node.parentNode;
@@ -4116,13 +4196,21 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       case 'bulletList':
       case 'insertUnorderedList':
         document.execCommand('insertUnorderedList', false);
+        this._hoistListsOutOfParagraphs(editor);
         break;
       case 'toggleCheckboxBullet':
         this.toggleCheckboxBullet();
         break;
+      case 'checkboxList':
+        this.toggleCheckboxList();
+        break;
+      case 'insertCheckboxControl':
+        this.insertCheckboxControl();
+        break;
       case 'numberedList':
       case 'insertOrderedList':
         document.execCommand('insertOrderedList', false);
+        this._hoistListsOutOfParagraphs(editor);
         break;
       case 'removeFormat':
         document.execCommand('removeFormat', false);
@@ -4193,11 +4281,10 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       : this.savedSelection;
     if (!range) return;
 
-    const startEl = range.startContainer instanceof Element
-      ? range.startContainer
-      : range.startContainer.parentElement;
-    if (startEl?.closest('li')) {
-      document.execCommand(direction > 0 ? 'indent' : 'outdent', false);
+    // Lista pól wyboru: wcięcie = poziom listy (własny model — execCommand zostawia ul>ul bez li).
+    const listItems = this._listItemsInRange(editor, range);
+    if (listItems.length > 0) {
+      this._changeChecklistLevel(listItems, direction);
       return;
     }
 
@@ -5696,6 +5783,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     let alignment: 'left' | 'center' | 'right' | 'justify' = 'left';
     let bulletList = false;
     let numberedList = false;
+    let checkboxList = false;
 
     // Read from the live selection when it exists and is either inside the editor OR there
     // is no mounted editor to fall back to (the latter keeps direct-call unit tests working).
@@ -5768,8 +5856,12 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
 
       const li = element.closest('li');
       const listTag = li?.parentElement?.tagName;
-      bulletList = listTag === 'UL';
-      numberedList = listTag === 'OL';
+      // Lista pól wyboru podświetla WŁASNY przycisk (nie „Lista punktowana") — jeden aktywny.
+      const listEl = li?.parentElement;
+      checkboxList = listEl instanceof HTMLElement && listEl.hasAttribute('data-num-id')
+        && this._checkboxBulletState(listEl) !== null;
+      bulletList = listTag === 'UL' && !checkboxList;
+      numberedList = listTag === 'OL' && !checkboxList;
     }
 
     // Sticky formatting (Problem 10): after deleting the last character of a styled span the
@@ -5802,7 +5894,8 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
         : this._readInlineFormattingFromElement(element)),
       alignment,
       bulletList,
-      numberedList
+      numberedList,
+      checkboxList
     };
 
     // Detect a selection that spans more than one font family so the toolbar can
@@ -6020,6 +6113,8 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     // Sticky formatting (Problem 10): the deletion has mutated the DOM by now — re-anchor
     // the style captured in beforeinput at the post-delete caret.
     this._consumePendingDeleteCapture();
+    if ((_ev as InputEvent).inputType === 'insertParagraph') this._uncheckNewChecklistItemAfterEnter();
+    else this._checklistEnterOrigin = null;
     this._isDirty = true;
     this._schedulePaginate('input');
     this._schedulePersist();
@@ -6208,19 +6303,67 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     if (!editor) return;
 
     const sel = window.getSelection();
-    let node: Node | null = sel && sel.rangeCount > 0 && this.isSelectionInEditor(sel)
-      ? sel.getRangeAt(0).startContainer
-      : this.savedSelection?.startContainer ?? null;
-    const li = (node instanceof Element ? node : node?.parentElement)?.closest('li') ?? null;
-    const container = li?.parentElement instanceof HTMLElement ? li.parentElement : null;
-    if (!li || !container || !editor.contains(li)) return;
-    if (!/^(ul|ol)$/i.test(container.tagName) || !container.hasAttribute('data-num-id')) return;
+    const range = sel && sel.rangeCount > 0 && this.isSelectionInEditor(sel)
+      ? sel.getRangeAt(0)
+      : this.savedSelection;
+    if (!range) return;
 
+    // Zaznaczenie obejmujące kilka punktów przełącza je RAZEM — do stanu przeciwnego
+    // niż pierwszy punkt (jak grupowe odhaczanie w Wordzie/To Do).
+    const items = this._checkboxItemsInRange(editor, range);
+    if (items.length === 0) {
+      // Poza listą pól wyboru: przełącz formant(y) pola wyboru w zaznaczeniu / bieżącym bloku.
+      if (this._toggleSdtCheckboxesInRange(editor, range)) this.onContentChange();
+      return;
+    }
+
+    const first = this._checkboxBulletState(items[0].parentElement as HTMLElement);
+    const target = !(first?.checked ?? false);
+    items.forEach(li => this._setCheckboxBulletState(li, target));
+
+    // Kursor z powrotem do przełączanego punktu (przenosiny li unieważniają selekcję).
+    const caret = document.createRange();
+    caret.selectNodeContents(items[items.length - 1]);
+    caret.collapse(false);
+    sel?.removeAllRanges();
+    sel?.addRange(caret);
+    this.savedSelection = caret.cloneRange();
+
+    this.onContentChange();
+  }
+
+  /** Elementy list PÓL WYBORU objęte zakresem (kolejność dokumentu). */
+  private _checkboxItemsInRange(editor: HTMLElement, range: Range): HTMLLIElement[] {
+    const closestLi = (n: Node | null): HTMLLIElement | null =>
+      ((n instanceof Element ? n : n?.parentElement)?.closest('li') ?? null) as HTMLLIElement | null;
+    const isCheckboxItem = (li: HTMLLIElement | null): li is HTMLLIElement => {
+      const container = li?.parentElement;
+      return !!li && container instanceof HTMLElement && editor.contains(li)
+        && /^(ul|ol)$/i.test(container.tagName) && container.hasAttribute('data-num-id')
+        && this._checkboxBulletState(container) !== null;
+    };
+
+    const startLi = closestLi(range.startContainer);
+    if (range.collapsed) return isCheckboxItem(startLi) ? [startLi] : [];
+
+    const found = Array.from(editor.querySelectorAll<HTMLLIElement>('li'))
+      .filter(li => isCheckboxItem(li) && range.intersectsNode(li));
+    return found.length > 0 ? found : isCheckboxItem(startLi) ? [startLi] : [];
+  }
+
+  /**
+   * Ustawia stan punktora-checkboxa JEDNEGO li (no-op, gdy już taki jest). Sąsiednie
+   * wydzielone fragmenty o identycznym nadpisaniu są sklejane w jeden kontener — 20
+   * odhaczonych punktów to jedna instancja numeracji, nie 20.
+   */
+  private _setCheckboxBulletState(li: HTMLLIElement, checked: boolean): void {
+    const container = li.parentElement;
+    if (!(container instanceof HTMLElement)) return;
     const state = this._checkboxBulletState(container);
-    if (!state) return; // punktor tej listy nie jest checkboxem — nic nie rób
+    if (!state || state.checked === checked) return; // punktor nie jest checkboxem / bez zmiany
 
     const solo = this._isolateListItem(container, li);
-    const targetLvlText = state.checked ? state.uncheckedLvlText : state.checkedLvlText;
+    const targetLvlText = checked ? state.checkedLvlText : state.uncheckedLvlText;
     solo.setAttribute('data-lvl-text', targetLvlText);
     if (state.bulletFont) solo.setAttribute('data-bullet-font', state.bulletFont);
     solo.setAttribute('data-lvl-override', '1');
@@ -6236,15 +6379,864 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       if (synthesized) li.insertBefore(synthesized, li.firstChild);
     }
 
-    // Kursor z powrotem do przełączanego punktu (przenosiny li unieważniają selekcję).
+    this._mergeAdjacentCheckboxOverrides(solo);
+  }
+
+  /**
+   * Skleja `solo` z sąsiednim fragmentem listy o TYM SAMYM punktorze (ten sam rodzic, poziom
+   * i abstrakt). Punkt wraca do sąsiada — także do oryginalnej listy po odznaczeniu — więc
+   * zapis nie mnoży instancji numeracji ponad potrzebę.
+   */
+  private _mergeAdjacentCheckboxOverrides(solo: HTMLElement): void {
+    const sameBullet = (a: HTMLElement, other: Element | null): other is HTMLElement =>
+      other instanceof HTMLElement && other.tagName === a.tagName
+      && other.hasAttribute('data-num-id')
+      // Inna instancja listy (np. lista „rozpoczęta od nowa") NIE jest tym samym punktorem —
+      // wyjątek: fragmenty nadpisań pól wyboru, które z definicji mają własne data-num-id.
+      && (other.getAttribute('data-num-id') === a.getAttribute('data-num-id')
+        || other.getAttribute('data-lvl-override') === '1' || a.getAttribute('data-lvl-override') === '1')
+      && ['data-num-fmt', 'data-lvl-text', 'data-bullet-font', 'data-ilvl', 'data-abstract-num-id']
+        .every(attr => other.getAttribute(attr) === a.getAttribute(attr));
+
+    const prev = solo.previousElementSibling;
+    if (sameBullet(solo, prev)) {
+      Array.from(solo.children).forEach(k => prev.appendChild(k));
+      solo.remove();
+      solo = prev;
+    }
+    const next = solo.nextElementSibling;
+    if (sameBullet(solo, next)) {
+      if (solo.getAttribute('data-lvl-override') === '1' && next.getAttribute('data-lvl-override') !== '1') {
+        // Zostaje kontener BEZ nadpisania (oryginalna tożsamość listy).
+        Array.from(solo.children).reverse().forEach(k => next.insertBefore(k, next.firstChild));
+        solo.remove();
+      } else {
+        Array.from(next.children).forEach(k => solo.appendChild(k));
+        next.remove();
+      }
+    }
+  }
+
+  // ═════════════ Poziomy listy pól wyboru (Tab / Shift+Tab / przyciski wcięć) ═════════════
+
+  /**
+   * Tab w liście pól wyboru jak w Wordzie: na początku punktu (lub z zaznaczeniem) obniża
+   * poziom, w środku tekstu wstawia tabulator (false → wołający idzie dalej); Shift+Tab
+   * podnosi poziom. Zwraca true, gdy klawisz został skonsumowany.
+   */
+  private _handleChecklistTab(backwards: boolean): boolean {
+    const editor = this.getActiveEditor();
+    const sel = window.getSelection();
+    if (!editor || !sel || sel.rangeCount === 0 || !this.isSelectionInEditor(sel)) return false;
+    const range = sel.getRangeAt(0);
+    const items = this._listItemsInRange(editor, range);
+    if (items.length === 0) return false;
+    if (!backwards && range.collapsed && !this._isCaretAtBlockStart(true)) return false;
+
+    this._changeChecklistLevel(items, backwards ? -1 : 1);
+    this.onContentChange();
+    this._flushPaginateSoon();
+    return true;
+  }
+
+  /** Zmienia poziom punktów (kolejność dokumentu), zachowując selekcję mimo przenosin li. */
+  private _changeChecklistLevel(items: HTMLLIElement[], direction: 1 | -1): void {
+    const editor = this.getActiveEditor();
+    if (!editor) return;
+    this._preservingSelection(editor, () => {
+      // Punkt zagnieżdżony w innym przenoszonym punkcie jedzie razem z gospodarzem.
+      const roots = items.filter(li => !items.some(other => other !== li && other.contains(li)));
+      roots.forEach(li => this._relevelChecklistItem(li, direction));
+    });
+    // Numeracja zależy od poziomu („2." po Tab → „1.3.") — przelicz od razu, nie po debounce.
+    this.refreshListLabels();
+  }
+
+  /**
+   * Model PŁASKI: punkt na innym poziomie = osobny fragment listy z `data-ilvl` (kontrakt
+   * readera — fragment może zaczynać się na głębszym poziomie), wspólny `data-abstract-num-id`
+   * niesie definicje poziomów do jednego w:abstractNum. Bez zagnieżdżania ul w li: natywny
+   * `indent` Chrome'a zostawia `ul > ul` bez li, a klik-toggle/Enter działają na kontenerze.
+   * Definicja poziomu docelowego: z dokumentu (inny fragment tego abstraktu — jak Word, poziom
+   * bierze format z definicji listy), a gdy go nie ma — ten sam punktor z wcięciem +720 tw.
+   */
+  private _relevelChecklistItem(li: HTMLLIElement, delta: 1 | -1): void {
+    const container = li.parentElement;
+    if (!(container instanceof HTMLElement)) return;
+    const state = this._checkboxBulletState(container);
+    if (!state) {
+      this._relevelRegularListItem(li, container, delta);
+      return;
+    }
+
+    // Struktura zagnieżdżona z importu (li > ul > li): podniesienie = wyjście do listy gospodarza;
+    // kolejne punkty zostają dziećmi podnoszonego (jak w Wordzie).
+    const hostLi = container.parentElement;
+    if (delta < 0 && hostLi instanceof HTMLLIElement && hostLi.parentElement) {
+      const kids = Array.from(container.children);
+      const after = kids.slice(kids.indexOf(li) + 1);
+      hostLi.parentElement.insertBefore(li, hostLi.nextSibling);
+      if (after.length > 0) {
+        const tail = container.cloneNode(false) as HTMLElement;
+        after.forEach(k => tail.appendChild(k));
+        li.appendChild(tail);
+      }
+      if (!container.querySelector(':scope > li')) container.remove();
+      this._syncChecklistItemWithContainer(li, state.checked);
+      return;
+    }
+
+    const level = this._listLevelOf(container);
+    const target = Math.min(8, Math.max(0, level + delta));
+    if (target === level) return;
+
+    if (!container.hasAttribute('data-abstract-num-id')) {
+      container.setAttribute('data-abstract-num-id', `chk-abs-${++this._checkboxListSeq}`);
+    }
+    const solo = this._isolateListItem(container, li);
+    const template = this._findListLevelTemplate(solo, target);
+    if (template) {
+      // Wzorzec z importu bywa zagnieżdżony (padding WZGLĘDNY) — fragment płaski potrzebuje pozycji
+      // bezwzględnej pomniejszonej o własnych przodków.
+      const absolutePad = this._absoluteListPaddingPx(template);
+      Array.from(solo.attributes).forEach(a => solo.removeAttribute(a.name));
+      Array.from(template.attributes).forEach(a => solo.setAttribute(a.name, a.value));
+      solo.removeAttribute('data-split-para');
+      solo.style.paddingLeft = `${Math.max(0, absolutePad - this._ancestorListPaddingPx(solo))}px`;
+    } else {
+      const step = 2 * WysiwygEditorComponent.CHECKLIST_HANGING_PX;
+      const pad = parseFloat(solo.style.paddingLeft);
+      solo.style.paddingLeft = `${Math.max(0, (Number.isFinite(pad) ? pad : step) + delta * step)}px`;
+      const indLeft = parseInt(solo.getAttribute('data-ind-left-tw') ?? '', 10);
+      if (Number.isFinite(indLeft)) {
+        const hangingTw = parseInt(solo.getAttribute('data-ind-hanging-tw') ?? '', 10) || 0;
+        solo.setAttribute('data-ind-left-tw',
+          String(Math.max(hangingTw, indLeft + delta * WysiwygEditorComponent.CHECKLIST_INDENT_TW)));
+      }
+      solo.setAttribute('data-ilvl', String(target));
+    }
+    this._syncChecklistItemWithContainer(li, state.checked);
+    if (li.parentElement instanceof HTMLElement) this._mergeAdjacentCheckboxOverrides(li.parentElement);
+  }
+
+  /** Punkty DOWOLNEJ listy objęte zakresem (kolejność dokumentu). */
+  private _listItemsInRange(editor: HTMLElement, range: Range): HTMLLIElement[] {
+    const closestLi = (n: Node | null): HTMLLIElement | null =>
+      ((n instanceof Element ? n : n?.parentElement)?.closest('li') ?? null) as HTMLLIElement | null;
+    const inEditorList = (li: HTMLLIElement | null): li is HTMLLIElement =>
+      !!li && editor.contains(li) && !!li.parentElement && /^(UL|OL)$/.test(li.parentElement.tagName);
+    const startLi = closestLi(range.startContainer);
+    if (range.collapsed) return inEditorList(startLi) ? [startLi] : [];
+    const found = Array.from(editor.querySelectorAll<HTMLLIElement>('li'))
+      .filter(li => inEditorList(li) && range.intersectsNode(li));
+    return found.length > 0 ? found : inEditorList(startLi) ? [startLi] : [];
+  }
+
+  /**
+   * Zmiana poziomu punktu ZWYKŁEJ listy (numerowanej/punktowanej) — jak Tab/Shift+Tab w Wordzie.
+   *
+   * Lista z kontraktem DOCX (data-num-id): model płaski jak dla pól wyboru, ale punkt ZOSTAJE w tej
+   * samej instancji listy (ten sam data-num-id, inne data-ilvl — dokładnie to, co emituje reader),
+   * więc numeracja liczy się dalej („2." po Tab → „1.3.", dawne „2.1." → „1.4."). Definicja poziomu
+   * docelowego: (1) inny fragment tej listy na tym poziomie, (2) pełna definicja listy z importu
+   * (data-list-abstracts — poziomy nieużyte w treści), (3) przesunięcie bieżącej definicji.
+   * Listy zagnieżdżone w przenoszonym punkcie wychodzą ZA niego jako fragmenty (Word zmienia poziom
+   * tylko wskazanego akapitu — „dzieci" zostają na swoim poziomie).
+   *
+   * Lista bez kontraktu (utworzona w edytorze): standardowe zagnieżdżenie HTML (li > ul/ol > li),
+   * które writer mapuje na poziomy; pierwszy punkt listy nie ma gospodarza — bez zmian.
+   */
+  private _relevelRegularListItem(li: HTMLLIElement, container: HTMLElement, delta: 1 | -1): void {
+    const hostLi = container.parentElement instanceof HTMLLIElement ? container.parentElement : null;
+
+    // Podniesienie punktu ZAGNIEŻDŻONEGO (import i listy z edytora): wyjście za gospodarza;
+    // kolejne punkty zostają dziećmi podnoszonego (jak w Wordzie).
+    if (delta < 0 && hostLi?.parentElement) {
+      const kids = Array.from(container.children);
+      const after = kids.slice(kids.indexOf(li) + 1);
+      hostLi.parentElement.insertBefore(li, hostLi.nextSibling);
+      if (after.length > 0) {
+        const tail = container.cloneNode(false) as HTMLElement;
+        tail.removeAttribute('start');
+        after.forEach(k => tail.appendChild(k));
+        li.appendChild(tail);
+      }
+      if (!container.querySelector(':scope > li')) container.remove();
+      this._syncListItemMarker(li);
+      this._fixChildListPadding(li);
+      return;
+    }
+
+    if (!container.hasAttribute('data-num-id')) {
+      if (delta < 0) return; // poziom 0 listy z edytora
+      const host = li.previousElementSibling;
+      if (!(host instanceof HTMLLIElement)) return;
+      const last = host.lastElementChild;
+      const nested = last instanceof HTMLElement && last.tagName === container.tagName && !last.hasAttribute('data-num-id')
+        ? last
+        : host.appendChild(document.createElement(container.tagName.toLowerCase()));
+      nested.appendChild(li);
+      return;
+    }
+
+    const level = this._listLevelOf(container);
+    const target = Math.min(8, Math.max(0, level + delta));
+    if (target === level) return;
+
+    // „Dzieci" punktu zostają na swoim poziomie: wychodzą za punkt jako fragmenty tej samej listy.
+    const childLists = Array.from(li.children).filter(
+      (c): c is HTMLElement => c instanceof HTMLElement && /^(UL|OL)$/.test(c.tagName));
+
+    const numId = container.getAttribute('data-num-id')!;
+    const isolated = this._isolateListItem(container, li);
+    isolated.setAttribute('data-num-id', numId); // ta sama instancja listy, inny poziom
+    const solo = this._applyListLevelDefinition(isolated, target, delta);
+
+    let anchor: Element = solo;
+    for (const child of childLists) {
+      const absolutePad = this._absoluteListPaddingPx(child);
+      solo.parentNode!.insertBefore(child, anchor.nextSibling);
+      child.style.paddingLeft = `${Math.max(0, absolutePad - this._ancestorListPaddingPx(child))}px`;
+      anchor = child;
+    }
+    this._syncListItemMarker(li);
+    this._mergeAdjacentCheckboxOverrides(solo);
+  }
+
+  /** Nadaje fragmentowi definicję poziomu docelowego (patrz _relevelRegularListItem). Zwraca kontener. */
+  private _applyListLevelDefinition(solo: HTMLElement, target: number, delta: 1 | -1): HTMLElement {
+    const numId = solo.getAttribute('data-num-id')!;
+    const base = this._ancestorListPaddingPx(solo);
+    ['start', 'data-start-override', 'data-split-para'].forEach(a => solo.removeAttribute(a));
+
+    const template = this._findListLevelTemplate(solo, target);
+    if (template) {
+      const absolutePad = this._absoluteListPaddingPx(template);
+      const replaced = this._retagList(solo, template.tagName);
+      Array.from(replaced.attributes).forEach(a => replaced.removeAttribute(a.name));
+      Array.from(template.attributes).forEach(a => replaced.setAttribute(a.name, a.value));
+      ['start', 'data-start-override', 'data-split-para'].forEach(a => replaced.removeAttribute(a));
+      replaced.setAttribute('data-num-id', numId);
+      replaced.style.paddingLeft = `${Math.max(0, absolutePad - base)}px`;
+      return replaced;
+    }
+
+    const def = this._sourceListLevelDefinition(solo.getAttribute('data-abstract-num-id'), target);
+    if (def) {
+      const replaced = this._retagList(solo, def['tag'] === 'ol' ? 'OL' : 'UL');
+      const keep = new Set(['data-num-id', 'data-abstract-num-id']);
+      Array.from(replaced.attributes).forEach(a => { if (!keep.has(a.name)) replaced.removeAttribute(a.name); });
+      replaced.setAttribute('data-ilvl', String(target));
+      for (const key of ['num-fmt', 'start', 'lvl-text', 'bullet-font', 'suffix', 'is-legal', 'lvl-restart',
+        'ind-left-tw', 'ind-hanging-tw', 'ind-first-line-tw', 'marker-color', 'marker-size']) {
+        if (def[key] !== undefined) replaced.setAttribute(`data-${key}`, def[key]);
+      }
+      const twToPx = (tw: string | undefined) => (tw && Number.isFinite(parseInt(tw, 10)) ? parseInt(tw, 10) / 15 : null);
+      const leftPx = twToPx(def['ind-left-tw']);
+      const hangingPx = twToPx(def['ind-hanging-tw']);
+      replaced.style.margin = '0';
+      replaced.style.paddingLeft = `${Math.max(0, (leftPx ?? 36 * (target + 1)) - base)}px`;
+      replaced.style.listStyleType = def['list-style'] ?? (def['tag'] === 'ol' ? 'decimal' : 'disc');
+      if (hangingPx !== null && hangingPx > 0) replaced.style.setProperty('--ind-hanging', `${hangingPx}px`);
+      if (def['marker-color-css']) replaced.style.setProperty('--marker-color', def['marker-color-css']);
+      return replaced;
+    }
+
+    // Brak definicji poziomu (lista spoza importu): ta sama definicja przesunięta o poziom.
+    const step = 2 * WysiwygEditorComponent.CHECKLIST_HANGING_PX;
+    const pad = parseFloat(solo.style.paddingLeft);
+    solo.style.paddingLeft = `${Math.max(0, (Number.isFinite(pad) ? pad : step) + delta * step)}px`;
+    const indLeft = parseInt(solo.getAttribute('data-ind-left-tw') ?? '', 10);
+    if (Number.isFinite(indLeft)) {
+      solo.setAttribute('data-ind-left-tw', String(Math.max(0, indLeft + delta * WysiwygEditorComponent.CHECKLIST_INDENT_TW)));
+    }
+    const lvlText = solo.getAttribute('data-lvl-text');
+    if (lvlText && lvlText.includes('%')) {
+      // „%1." poziomu 0 na poziomie 1 musi wskazywać licznik SWOJEGO poziomu („%2.").
+      solo.setAttribute('data-lvl-text', lvlText.replace(/%(\d)(?!.*%\d)/, `%${target + 1}`));
+    }
+    solo.setAttribute('data-ilvl', String(target));
+    return solo;
+  }
+
+  /** Zamienia znacznik kontenera (ul ↔ ol), zachowując atrybuty i dzieci; zwraca właściwy element. */
+  private _retagList(list: HTMLElement, tagName: string): HTMLElement {
+    if (list.tagName === tagName.toUpperCase()) return list;
+    const fresh = document.createElement(tagName.toLowerCase());
+    Array.from(list.attributes).forEach(a => fresh.setAttribute(a.name, a.value));
+    while (list.firstChild) fresh.appendChild(list.firstChild);
+    list.replaceWith(fresh);
+    return fresh;
+  }
+
+  /** Definicja poziomu z data-list-abstracts kontenera dokumentu (reader: pełne definicje list). */
+  private _sourceListLevelDefinition(abstractId: string | null, level: number): Record<string, string> | null {
+    if (!abstractId) return null;
+    const raw = this._documentContainerAttrs?.find(a => a.name === 'data-list-abstracts')?.value;
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, { levels?: Array<Record<string, string>> }>;
+      return parsed[abstractId]?.levels?.find(l => l['ilvl'] === String(level)) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Suma padding-left list-PRZODKÓW (px) — baza, od której liczony jest padding fragmentu. */
+  private _ancestorListPaddingPx(list: HTMLElement): number {
+    let sum = 0;
+    for (let el = list.parentElement; el; el = el.parentElement) {
+      if (el.tagName === 'UL' || el.tagName === 'OL') sum += parseFloat(el.style.paddingLeft) || 0;
+      if (el.classList.contains('editor-content')) break;
+    }
+    return sum;
+  }
+
+  /** Pozycja tekstu listy od krawędzi treści (px): własny padding + paddingi przodków. */
+  private _absoluteListPaddingPx(list: HTMLElement): number {
+    return (parseFloat(list.style.paddingLeft) || 0) + this._ancestorListPaddingPx(list);
+  }
+
+  /** Po zmianie gospodarza: listy-dzieci punktu wracają na pozycję wynikającą z ICH definicji poziomu. */
+  private _fixChildListPadding(li: HTMLLIElement): void {
+    for (const child of Array.from(li.children)) {
+      if (!(child instanceof HTMLElement) || !/^(UL|OL)$/.test(child.tagName)) continue;
+      const leftTw = parseInt(child.getAttribute('data-ind-left-tw') ?? '', 10);
+      if (!Number.isFinite(leftTw)) continue;
+      child.style.paddingLeft = `${Math.max(0, leftTw / 15 - this._ancestorListPaddingPx(child))}px`;
+    }
+  }
+
+  /**
+   * Znacznik punktu zgodny z NOWYM kontenerem: span.list-marker tylko tam, gdzie kontener sam nie
+   * rysuje punktora (list-style none + punktor z kontraktu); numeracja i natywne punktory — bez spana
+   * (inaczej podwójny punktor / punktor przy numerze).
+   */
+  private _syncListItemMarker(li: HTMLLIElement): void {
+    const container = li.parentElement;
+    if (!(container instanceof HTMLElement)) return;
+    li.querySelectorAll(':scope > span.list-marker').forEach(m => m.remove());
+    li.removeAttribute('data-list-label');
+    li.removeAttribute('data-list-suffix');
+    if (container.style.listStyleType !== 'none') return;
+    const marker = synthesizeBulletMarker(container);
+    if (marker) li.insertBefore(marker, li.firstChild);
+  }
+
+  /** Poziom kontenera listy: data-ilvl, a bez niego głębokość zagnieżdżenia w HTML. */
+  private _listLevelOf(container: HTMLElement): number {
+    const raw = parseInt(container.getAttribute('data-ilvl') ?? '', 10);
+    if (Number.isFinite(raw)) return Math.min(8, Math.max(0, raw));
+    let depth = 0;
+    for (let el = container.parentElement; el; el = el.parentElement) {
+      if (el.tagName === 'UL' || el.tagName === 'OL') depth++;
+    }
+    return Math.min(8, depth);
+  }
+
+  /** Fragment tej samej definicji listy (abstrakt) na poziomie docelowym — bez nadpisań per punkt. */
+  private _findListLevelTemplate(solo: HTMLElement, target: number): HTMLElement | null {
+    const abstractId = solo.getAttribute('data-abstract-num-id');
+    if (!abstractId) return null;
+    const roots = (this.pageEditorRefs?.toArray() ?? []).map(r => r.nativeElement);
+    const active = this.getActiveEditor();
+    if (active && !roots.includes(active)) roots.push(active);
+    for (const root of roots) {
+      for (const el of Array.from(root.querySelectorAll<HTMLElement>('ul[data-num-id], ol[data-num-id]'))) {
+        if (el !== solo && el.getAttribute('data-abstract-num-id') === abstractId
+          && el.getAttribute('data-lvl-override') !== '1' && this._listLevelOf(el) === target) {
+          return el;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Po przenosinach punktu: marker zgodny z kontraktem NOWEGO kontenera (glif/szerokość albo
+   * brak markera dla listy numerowanej), a stan ☑/☐ punktu odtworzony, gdy kontener to lista
+   * pól wyboru o innym stanie.
+   */
+  private _syncChecklistItemWithContainer(li: HTMLLIElement, checked: boolean): void {
+    const container = li.parentElement;
+    if (!(container instanceof HTMLElement)) return;
+    li.querySelectorAll(':scope > span.list-marker').forEach(m => m.remove());
+    const marker = synthesizeBulletMarker(container);
+    if (marker) li.insertBefore(marker, li.firstChild);
+    const state = this._checkboxBulletState(container);
+    if (state && state.checked !== checked) this._setCheckboxBulletState(li, checked);
+  }
+
+  /** Wykonuje mutację DOM przenoszącą węzły i odtwarza selekcję (węzły w li zachowują tożsamość). */
+  private _preservingSelection(editor: HTMLElement, mutate: () => void): void {
+    const sel = window.getSelection();
+    const live = sel && sel.rangeCount > 0 && this.isSelectionInEditor(sel) ? sel.getRangeAt(0) : null;
+    const saved = live && {
+      sc: live.startContainer, so: live.startOffset, ec: live.endContainer, eo: live.endOffset,
+    };
+
+    mutate();
+
+    if (!saved || !sel || !editor.contains(saved.sc) || !editor.contains(saved.ec)) return;
+    const length = (n: Node) =>
+      n.nodeType === Node.TEXT_NODE ? (n.textContent ?? '').length : n.childNodes.length;
+    try {
+      const restored = document.createRange();
+      restored.setStart(saved.sc, Math.min(saved.so, length(saved.sc)));
+      restored.setEnd(saved.ec, Math.min(saved.eo, length(saved.ec)));
+      sel.removeAllRanges();
+      sel.addRange(restored);
+      this.savedSelection = restored.cloneRange();
+    } catch {
+      // Granica w usuniętym węźle — selekcję odtworzy kolejny klik/komenda.
+    }
+  }
+
+  // ═════════════ Lista pól wyboru (checklista) — tworzenie/zdejmowanie z toolbara ═════════════
+
+  /** Kontrakt nowej listy pól wyboru: ☐ = Wingdings 0xA8 w PUA (tak zapisuje ją sam Word). */
+  private static readonly CHECKLIST_INDENT_TW = 720;
+  private static readonly CHECKLIST_HANGING_TW = 360;
+  private static readonly CHECKLIST_HANGING_PX = 24;
+
+  /**
+   * Przełącza bieżący blok/zaznaczenie w LISTĘ PÓL WYBORU (punktor ☐, klik w punktor
+   * odhacza) i z powrotem w zwykłe akapity. Lista numerowana/punktowana pod kursorem jest
+   * KONWERTOWANA (nowa tożsamość data-num-id — definicja punktora nie może przeciec do
+   * pozostałych fragmentów oryginalnej listy; semantyka „pierwsze wystąpienie wygrywa").
+   */
+  toggleCheckboxList(): void {
+    if (this.readOnly) return;
+    const editor = this.getActiveEditor();
+    if (!editor) return;
+
+    let containers = this._listContainersInSelection(editor);
+    if (containers.length > 0 && containers.every(c => this._checkboxBulletState(c) !== null)) {
+      // Już lista pól wyboru → zdejmij ją z zaznaczonych punktów. Własna implementacja:
+      // execCommand zostawia marker (contenteditable=false) w treści i gołe węzły z <br>.
+      const sel = window.getSelection();
+      const range = sel && sel.rangeCount > 0 && this.isSelectionInEditor(sel)
+        ? sel.getRangeAt(0)
+        : this.savedSelection;
+      const items = range ? this._checkboxItemsInRange(editor, range) : [];
+      const paragraphs = items.map(li => this._unlistChecklistItem(li));
+      const last = paragraphs[paragraphs.length - 1];
+      if (last) {
+        const caret = document.createRange();
+        caret.selectNodeContents(last);
+        caret.collapse(false);
+        sel?.removeAllRanges();
+        sel?.addRange(caret);
+        this.savedSelection = caret.cloneRange();
+      }
+      this.onContentChange();
+      return;
+    }
+
+    if (containers.length === 0 || containers.some(c => c.tagName !== 'UL')) {
+      document.execCommand('insertUnorderedList', false);
+      this._hoistListsOutOfParagraphs(editor);
+      containers = this._listContainersInSelection(editor);
+    }
+    containers.forEach(c => this._applyChecklistContract(c));
+    this.refreshListLabels();
+    this.onContentChange();
+  }
+
+  /**
+   * Chrome (insertUnorderedList na akapitach `<p>`) potrafi zostawić listę WEWNĄTRZ `<p>` —
+   * niepoprawny HTML (parser zapisu zamyka `<p>` przed `<ul>`, a kolejne bloki tworzone
+   * Enterem lądują w tym samym akapicie). Lista wychodzi na poziom bloku; treść akapitu
+   * przed/za listą zostaje w jego kopiach, pusty akapit znika.
+   */
+  private _hoistListsOutOfParagraphs(editor: HTMLElement): void {
+    const lists = editor.querySelectorAll<HTMLElement>('p > ul, p > ol');
+    if (lists.length === 0) return;
+
+    // Przenosiny węzła zwijają selekcję do usuwanego akapitu — stąd _preservingSelection.
+    this._preservingSelection(editor, () => lists.forEach(list => {
+      const p = list.parentElement!;
+      const parent = p.parentNode;
+      if (!parent) return;
+      const hasContent = (el: Element) =>
+        (el.textContent ?? '').replace(/[​\s]/g, '') !== '' || !!el.querySelector('img, table, .sdt-inline');
+
+      const tail = p.cloneNode(false) as HTMLElement;
+      tail.removeAttribute('id');
+      while (list.nextSibling) tail.appendChild(list.nextSibling);
+      parent.insertBefore(list, p.nextSibling);
+      if (hasContent(tail) || tail.querySelector('ul, ol')) parent.insertBefore(tail, list.nextSibling);
+      if (!hasContent(p)) p.remove();
+    }));
+  }
+
+  /** Zamienia punkt listy pól wyboru w zwykły akapit (rozcina kontener wokół punktu). */
+  private _unlistChecklistItem(li: HTMLLIElement): HTMLElement {
+    const container = li.parentElement as HTMLElement;
+    const parent = container.parentNode!;
+    const kids = Array.from(container.children);
+    const after = kids.slice(kids.indexOf(li) + 1);
+    if (after.length > 0) {
+      const tail = container.cloneNode(false) as HTMLElement;
+      after.forEach(k => tail.appendChild(k));
+      parent.insertBefore(tail, container.nextSibling);
+    }
+
+    const p = document.createElement('p');
+    // Formatowanie akapitu punktu (odstępy/wyrównanie/styl z readera) zostaje przy treści.
+    for (const attr of ['style', 'data-style-id', 'data-tab-stops']) {
+      const value = li.getAttribute(attr);
+      if (value) p.setAttribute(attr, value);
+    }
+    p.style.removeProperty('text-indent');
+    if (!p.getAttribute('style')) p.removeAttribute('style');
+
+    li.querySelectorAll(':scope > span.list-marker').forEach(m => m.remove());
+    // Listy zagnieżdżone w punkcie nie mogą wejść do <p> — zostają blokami ZA akapitem.
+    const nestedLists = Array.from(li.children).filter(c => c.tagName === 'UL' || c.tagName === 'OL');
+    nestedLists.forEach(n => n.remove());
+    while (li.firstChild) p.appendChild(li.firstChild);
+    if (!p.firstChild) p.appendChild(document.createElement('br'));
+    parent.insertBefore(p, container.nextSibling);
+    nestedLists.reverse().forEach(n => parent.insertBefore(n, p.nextSibling));
+    li.remove();
+    if (!container.querySelector(':scope > li')) container.remove();
+    return p;
+  }
+
+  /**
+   * Backspace na początku punktu ze znacznikiem = zdjęcie punktora (punkt → akapit, jak w
+   * Wordzie); lista ZA punktem zachowuje tożsamość (data-num-id), więc trwa dalej. Kolejny
+   * Backspace to już zwykłe scalenie akapitu z poprzednim blokiem. Delete na końcu punktu,
+   * gdy następny punkt ma znacznik = dociągnięcie jego treści (bez kasowania samego znacznika).
+   * Zwraca true, gdy klawisz został obsłużony.
+   */
+  private _handleListMarkerDeletion(forward: boolean): boolean {
+    const editor = this.getActiveEditor();
+    const sel = window.getSelection();
+    if (!editor || !sel || sel.rangeCount === 0 || !sel.isCollapsed || !this.isSelectionInEditor(sel)) return false;
+    const start = sel.getRangeAt(0).startContainer;
+    const li = ((start instanceof Element ? start : start.parentElement)?.closest('li') ?? null) as HTMLLIElement | null;
+    if (!li || !editor.contains(li) || !(li.parentElement instanceof HTMLElement)) return false;
+    const hasMarker = (item: Element | null) => !!item?.querySelector(':scope > span.list-marker');
+
+    if (!forward) {
+      if (!hasMarker(li) || !this._isCaretAtBlockStart(true)) return false;
+      const p = this._unlistChecklistItem(li);
+      const caret = document.createRange();
+      const first = p.firstChild;
+      if (first?.nodeType === Node.TEXT_NODE) caret.setStart(first, 0);
+      else caret.setStart(p, 0);
+      caret.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(caret);
+      this.savedSelection = caret.cloneRange();
+      this.onContentChange();
+      return true;
+    }
+
+    // Delete: tylko gdy karetka stoi na KOŃCU treści punktu, a następny punkt ma znacznik.
+    // Następny punkt bywa w SĄSIEDNIM fragmencie listy (odhaczony punkt, inny poziom).
+    const nextList = li.parentElement.nextElementSibling;
+    const next = li.nextElementSibling
+      ?? (nextList && /^(UL|OL)$/.test(nextList.tagName) ? nextList.querySelector(':scope > li') : null);
+    if (!next || next.tagName !== 'LI' || !hasMarker(next)) return false;
+    const nextContainer = next.parentElement;
+    const tail = document.createRange();
+    tail.selectNodeContents(li);
+    tail.setStart(sel.getRangeAt(0).endContainer, sel.getRangeAt(0).endOffset);
+    const rest = tail.cloneContents();
+    rest.querySelectorAll('ul, ol').forEach(n => n.remove());
+    if ((rest.textContent ?? '').replace(/[​]/g, '') !== '' || rest.querySelector('img, .sdt-inline')) {
+      return false;
+    }
+    // <br> za karetką: w PUSTYM punkcie to wypełniacz (znika po dociągnięciu treści),
+    // w punkcie z tekstem — miękki podział wiersza, który ma skasować przeglądarka.
+    const filler = Array.from(li.children).find(c => c.tagName === 'BR') ?? null;
+    if (rest.querySelector('br')) {
+      if (!this._isEmptyChecklistItem(li)) return false;
+      filler?.remove();
+    }
+
+    const caretAnchor = document.createTextNode('');
+    const nestedInLi = Array.from(li.children).find(c => c.tagName === 'UL' || c.tagName === 'OL') ?? null;
+    li.insertBefore(caretAnchor, nestedInLi);
+    next.querySelectorAll(':scope > span.list-marker').forEach(m => m.remove());
+    while (next.firstChild) li.insertBefore(next.firstChild, nestedInLi);
+    next.remove();
+    if (nextContainer && nextContainer !== li.parentElement && !nextContainer.querySelector(':scope > li')) {
+      nextContainer.remove();
+    }
     const caret = document.createRange();
-    caret.selectNodeContents(li);
-    caret.collapse(false);
+    caret.setStartAfter(caretAnchor);
+    caret.collapse(true);
+    caretAnchor.remove();
+    sel.removeAllRanges();
+    sel.addRange(caret);
+    this.savedSelection = caret.cloneRange();
+    this.onContentChange();
+    return true;
+  }
+
+  /** Kontenery list (ul/ol) elementów objętych bieżącą selekcją, bez duplikatów. */
+  private _listContainersInSelection(editor: HTMLElement): HTMLElement[] {
+    const sel = window.getSelection();
+    const range = sel && sel.rangeCount > 0 && this.isSelectionInEditor(sel)
+      ? sel.getRangeAt(0)
+      : this.savedSelection;
+    if (!range) return [];
+    const closestLi = (n: Node | null): Element | null =>
+      (n instanceof Element ? n : n?.parentElement)?.closest('li') ?? null;
+    const items = range.collapsed
+      ? [closestLi(range.startContainer)]
+      : [closestLi(range.startContainer),
+         ...Array.from(editor.querySelectorAll('li')).filter(li => range.intersectsNode(li))];
+    const result: HTMLElement[] = [];
+    for (const li of items) {
+      const c = li?.parentElement;
+      if (c instanceof HTMLElement && /^(ul|ol)$/i.test(c.tagName) && editor.contains(c) && !result.includes(c)) {
+        result.push(c);
+      }
+    }
+    return result;
+  }
+
+  /** Nadaje kontenerowi kontrakt listy pól wyboru (writer buduje z niego definicję poziomu). */
+  private _applyChecklistContract(container: HTMLElement): void {
+    const hadContract = container.hasAttribute('data-num-id');
+    container.setAttribute('data-num-id', this._uniqueListInstanceId());
+    container.setAttribute('data-abstract-num-id', `chk-abs-${++this._checkboxListSeq}`);
+    ['data-lvl-override', 'data-unchecked-lvl-text', 'data-pic-bullet',
+      'data-start', 'data-start-override', 'data-suffix', 'data-is-legal', 'data-lvl-restart']
+      .forEach(a => container.removeAttribute(a));
+    container.setAttribute('data-num-fmt', 'bullet');
+    container.setAttribute('data-lvl-text', String.fromCharCode(0xf0a8));
+    container.setAttribute('data-bullet-font', 'Wingdings');
+    container.style.listStyleType = 'none';
+    if (!hadContract) {
+      // Lista świeżo utworzona w edytorze: geometria domyślnego poziomu 0 Worda (720/360 twips).
+      container.setAttribute('data-ilvl', '0');
+      container.setAttribute('data-ind-left-tw', String(WysiwygEditorComponent.CHECKLIST_INDENT_TW));
+      container.setAttribute('data-ind-hanging-tw', String(WysiwygEditorComponent.CHECKLIST_HANGING_TW));
+      container.style.margin = '0';
+      container.style.paddingLeft = `${2 * WysiwygEditorComponent.CHECKLIST_HANGING_PX}px`;
+      container.style.setProperty('--ind-hanging', `${WysiwygEditorComponent.CHECKLIST_HANGING_PX}px`);
+    }
+
+    const hanging = container.style.getPropertyValue('--ind-hanging').trim();
+    Array.from(container.children).forEach(li => {
+      if (li.tagName !== 'LI') return;
+      li.removeAttribute('data-list-label');
+      li.removeAttribute('data-list-suffix');
+      let marker = li.querySelector<HTMLElement>(':scope > span.list-marker');
+      if (!marker) {
+        marker = synthesizeBulletMarker(container);
+        if (!marker) return;
+        li.insertBefore(marker, li.firstChild);
+      }
+      marker.replaceChildren('☐'); // także podmiana punktora obrazkowego (img)
+      if (hanging) {
+        marker.style.minWidth = hanging;
+        marker.style.marginRight = '0';
+      }
+    });
+  }
+
+  // ═════════════ Formant „pole wyboru" (w14:checkbox) — wstawianie i przełączanie ═════════════
+
+  /** Buduje formant pola wyboru wg kontraktu readera (span.sdt-checkbox, atomowy). */
+  private _createSdtCheckbox(checked: boolean): HTMLElement {
+    const box = document.createElement('span');
+    box.className = 'sdt-inline sdt-checkbox';
+    box.setAttribute('contenteditable', 'false');
+    box.setAttribute('data-sdt-checkbox', '1');
+    box.setAttribute('data-checked', checked ? '1' : '0');
+    box.setAttribute('data-checked-glyph', '☒');
+    box.setAttribute('data-unchecked-glyph', '☐');
+    box.textContent = checked ? '☒' : '☐';
+    return box;
+  }
+
+  /**
+   * Wstawia w miejscu kursora formant pola wyboru (Word: Deweloper → „Pole wyboru —
+   * formant zawartości"). Range.insertNode, nie insertHTML — Chrome wyrzuca element
+   * contenteditable=false za akapit (ADR-0084).
+   */
+  insertCheckboxControl(): void {
+    if (this.readOnly) return;
+    const editor = this.getActiveEditor();
+    if (!editor) return;
+    const sel = window.getSelection();
+    const range = sel && sel.rangeCount > 0 && this.isSelectionInEditor(sel)
+      ? sel.getRangeAt(0)
+      : this.savedSelection?.cloneRange() ?? null;
+    if (!range || !editor.contains(range.startContainer)) return;
+
+    // Kursor wewnątrz elementu nieedytowalnego (inny formant/pole/marker) → wstaw ZA nim.
+    const host = (range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement)
+      ?.closest('[contenteditable="false"]');
+    if (host && editor.contains(host)) {
+      range.setStartAfter(host);
+      range.collapse(true);
+    } else {
+      range.deleteContents();
+    }
+
+    const box = this._createSdtCheckbox(false);
+    // Spacja ZA formantem: odstęp od etykiety i węzeł tekstowy dla karetki (pozycja
+    // „za elementem nieedytowalnym" nie ma w Chrome prostokąta — ADR-0108 r.13).
+    const space = document.createTextNode(' ');
+    range.insertNode(space);
+    range.insertNode(box);
+
+    const caret = document.createRange();
+    caret.setStart(space, space.length);
+    caret.collapse(true);
     sel?.removeAllRanges();
     sel?.addRange(caret);
     this.savedSelection = caret.cloneRange();
-
     this.onContentChange();
+  }
+
+  /** Przełącza stan formantu pola wyboru (atrybut + glif); zapis odtwarza w14:checked. */
+  private _toggleSdtCheckbox(box: HTMLElement): void {
+    const checked = box.getAttribute('data-checked') !== '1';
+    box.setAttribute('data-checked', checked ? '1' : '0');
+    box.textContent = checked
+      ? box.getAttribute('data-checked-glyph') || '☒'
+      : box.getAttribute('data-unchecked-glyph') || '☐';
+  }
+
+  /** Formanty w zaznaczeniu, a przy kursorze — pierwszy formant bieżącego bloku. */
+  private _toggleSdtCheckboxesInRange(editor: HTMLElement, range: Range): boolean {
+    let boxes: HTMLElement[];
+    if (range.collapsed) {
+      const at = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+      const block = at?.closest('p, li, td, th, h1, h2, h3, h4, h5, h6, div');
+      const first = block && editor.contains(block) ? block.querySelector<HTMLElement>('.sdt-checkbox') : null;
+      boxes = first ? [first] : [];
+    } else {
+      boxes = Array.from(editor.querySelectorAll<HTMLElement>('.sdt-checkbox'))
+        .filter(b => range.intersectsNode(b));
+    }
+    boxes.forEach(b => this._toggleSdtCheckbox(b));
+    return boxes.length > 0;
+  }
+
+  /**
+   * Klik w pole wyboru: formant (span.sdt-checkbox) albo punktor listy pól wyboru.
+   * Zwraca true, gdy klik został skonsumowany przełączeniem.
+   */
+  private _toggleCheckboxFromClick(ev: MouseEvent): boolean {
+    if (this.readOnly) return false;
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (!target) return false;
+
+    const box = target.closest<HTMLElement>('.sdt-checkbox');
+    if (box) {
+      ev.preventDefault();
+      this._toggleSdtCheckbox(box);
+      this.onContentChange();
+      return true;
+    }
+
+    const marker = target.closest<HTMLElement>('li > span.list-marker');
+    const li = marker?.parentElement as HTMLLIElement | null;
+    const container = li?.parentElement;
+    if (!marker || !li || !(container instanceof HTMLElement)) return false;
+    const state = this._checkboxBulletState(container);
+    if (!state || !container.hasAttribute('data-num-id')) return false;
+
+    ev.preventDefault();
+    this._setCheckboxBulletState(li, !state.checked);
+    this.onContentChange();
+    return true;
+  }
+
+  /**
+   * Punkt bez WŁASNEJ treści: znacznik punktora i listy zagnieżdżone się nie liczą (pusty punkt,
+   * który po cofnięciu poziomu przejął „dzieci", nadal jest pusty — Enter ma go wyprowadzić z listy).
+   */
+  private _isEmptyChecklistItem(li: Element): boolean {
+    const clone = li.cloneNode(true) as Element;
+    clone.querySelectorAll('span.list-marker, ul, ol').forEach(m => m.remove());
+    return (clone.textContent ?? '').replace(/[\u200b\u00a0\s]/g, '') === ''
+      && !clone.querySelector('img, table, .sdt-inline');
+  }
+
+  /**
+   * Enter w liście pól wyboru. Pusty punkt → wyjście z listy (jak Word; marker
+   * contenteditable=false sprawia, że Chrome nie uznaje li za pusty i dokładałby punkty
+   * w nieskończoność). Zwraca true, gdy Enter został obsłużony (wołający robi preventDefault).
+   */
+  private _handleChecklistEnter(): boolean {
+    const editor = this.getActiveEditor();
+    const sel = window.getSelection();
+    if (!editor || !sel || sel.rangeCount === 0 || !sel.isCollapsed) return false;
+    const start = sel.getRangeAt(0).startContainer;
+    const li = (start instanceof Element ? start : start.parentElement)?.closest('li') ?? null;
+    const container = li?.parentElement;
+    if (!li || !(container instanceof HTMLElement) || !editor.contains(li)) return false;
+    // Listy pól wyboru — zawsze; zwykłe listy — tylko z kontraktem DOCX (model płaski poziomów:
+    // natywny Enter na pustym punkcie poziomu 2 WYCHODZIŁ z listy zamiast cofnąć o poziom).
+    const isChecklist = this._checkboxBulletState(container) !== null;
+    if (!isChecklist && !container.hasAttribute('data-num-id')) return false;
+
+    // Niepusty punkt: domyślny podział przeglądarki; nowy punkt po ODHACZONYM ma być pusty ☐.
+    if (isChecklist) this._checklistEnterOrigin = li;
+    if (!this._isEmptyChecklistItem(li)) return false;
+    this._checklistEnterOrigin = null;
+
+    // Pusty punkt na GŁĘBSZYM poziomie: Enter cofa go o poziom (jak Word); dopiero pusty punkt
+    // poziomu 1 opuszcza listę.
+    if (this._listLevelOf(container) > 0 || container.parentElement instanceof HTMLLIElement) {
+      this._changeChecklistLevel([li as HTMLLIElement], -1);
+      this.onContentChange();
+      return true;
+    }
+
+    const p = this._unlistChecklistItem(li as HTMLLIElement);
+    p.replaceChildren(document.createElement('br'));
+
+    const caret = document.createRange();
+    caret.setStart(p, 0);
+    caret.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(caret);
+    this.savedSelection = caret.cloneRange();
+    this.onContentChange();
+    return true;
+  }
+
+  /** li, w którym wciśnięto Enter (lista pól wyboru) — konsumowane w zdarzeniu input. */
+  private _checklistEnterOrigin: Element | null = null;
+
+  /** Po podziale punktu Enterem: nowy punkt po odhaczonym startuje jako NIEodhaczony. */
+  private _uncheckNewChecklistItemAfterEnter(): void {
+    const origin = this._checklistEnterOrigin;
+    this._checklistEnterOrigin = null;
+    if (!origin) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const start = sel.getRangeAt(0).startContainer;
+    const li = ((start instanceof Element ? start : start.parentElement)?.closest('li') ?? null) as HTMLLIElement | null;
+    const container = li?.parentElement;
+    if (!li || li === origin || !(container instanceof HTMLElement)) return;
+    if (!this._checkboxBulletState(container)?.checked) return;
+
+    this._setCheckboxBulletState(li, false);
+
+    // Przenosiny li unieważniają selekcję — karetka na początek treści nowego punktu.
+    const marker = li.querySelector(':scope > span.list-marker');
+    const caret = document.createRange();
+    const firstContent = marker?.nextSibling ?? null;
+    if (firstContent?.nodeType === Node.TEXT_NODE) caret.setStart(firstContent, 0);
+    else if (firstContent) caret.setStartBefore(firstContent);
+    else { caret.selectNodeContents(li); caret.collapse(false); }
+    caret.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(caret);
+    this.savedSelection = caret.cloneRange();
   }
 
   /**
@@ -8674,7 +9666,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
    * poprzedniego. Kolejność bloków jest stabilna między repaginacjami (zmienia się tylko ich
    * rozkład na strony), więc indeks przeżywa przebudowę DOM.
    */
-  private _saveGlobalCaret(refs: ElementRef<HTMLDivElement>[]): { block: number; offset: number } | null {
+  private _saveGlobalCaret(refs: ElementRef<HTMLDivElement>[]): { block: number; offset: number; item?: number; itemOffset?: number } | null {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return null;
     return this._globalCaretFromRange(sel.getRangeAt(0), refs);
@@ -8686,10 +9678,15 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
    * (data-split-para="cont", ADR-0046) nie zwiększa indeksu, a offset liczy się od początku
    * CAŁEGO akapitu — kotwica przeżywa zmianę punktu podziału między repaginacjami.
    */
-  private _globalCaretFromRange(range: Range, refs: ElementRef<HTMLDivElement>[]): { block: number; offset: number } | null {
+  private _globalCaretFromRange(range: Range, refs: ElementRef<HTMLDivElement>[]): { block: number; offset: number; item?: number; itemOffset?: number } | null {
     const all: HTMLElement[] = [];
     let hit = -1;
     let offset = 0;
+    // Punkt listy pod karetką: cała lista to JEDEN blok, więc sam offset tekstowy nie odróżnia
+    // nowego PUSTEGO punktu (po Enter) od końca poprzedniego — kursor wracał do poprzedniego punktu,
+    // a wpisywany tekst doklejał się do niego (najczęściej w listach zagnieżdżonych).
+    let item = -1;
+    let itemOffset = 0;
     for (let i = 0; i < refs.length; i++) {
       const editor = refs[i].nativeElement;
       const blocks = this._flattenTopBlocks(editor);
@@ -8702,6 +9699,15 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
             pre.setEnd(range.endContainer, range.endOffset);
             hit = all.length + b;
             offset = pre.toString().length;
+            const endEl = range.endContainer instanceof Element ? range.endContainer : range.endContainer.parentElement;
+            const li = endEl?.closest('li') ?? null;
+            if (li && blocks[b].contains(li)) {
+              item = Array.from(blocks[b].querySelectorAll('li')).indexOf(li as HTMLLIElement);
+              const inItem = range.cloneRange();
+              inItem.selectNodeContents(li);
+              inItem.setEnd(range.endContainer, range.endOffset);
+              itemOffset = inItem.toString().length;
+            }
             found = true;
             break;
           }
@@ -8722,12 +9728,13 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     while (gi > 0 && this._isContinuationBlock(all[gi - 1], all[gi])) {
       gi--;
       offset += (all[gi].textContent ?? '').length;
+      if (item >= 0) item += all[gi].querySelectorAll('li').length;
     }
     let logical = 0;
     for (let k = 0; k < gi; k++) {
       if (k === 0 || !this._isContinuationBlock(all[k - 1], all[k])) logical++;
     }
-    return { block: logical, offset };
+    return item >= 0 ? { block: logical, offset, item, itemOffset } : { block: logical, offset };
   }
 
   /**
@@ -8770,7 +9777,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
    * (fragmenty kontynuacji nie liczą się osobno); offset schodzi wzdłuż łańcucha
    * fragmentów do właściwego kawałka (ADR-0046).
    */
-  private _restoreGlobalCaret(caret: { block: number; offset: number } | null): void {
+  private _restoreGlobalCaret(caret: { block: number; offset: number; item?: number; itemOffset?: number } | null): void {
     if (!caret) return;
     const refs = this.pageEditorRefs?.toArray() ?? [];
     const all: { el: HTMLElement; page: number }[] = [];
@@ -8784,6 +9791,22 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       if (g > 0 && this._isContinuationBlock(all[g - 1].el, all[g].el)) continue;
       logical++;
       if (logical !== caret.block) continue;
+      // Karetka w punkcie listy: celuj w TEN punkt (indeks w łańcuchu fragmentów listy).
+      if (caret.item !== undefined && caret.item >= 0) {
+        let remaining = caret.item;
+        for (let f = g; f < all.length && (f === g || this._isContinuationBlock(all[f - 1].el, all[f].el)); f++) {
+          const items = all[f].el.querySelectorAll<HTMLLIElement>('li');
+          if (remaining < items.length) {
+            refs[all[f].page].nativeElement.focus();
+            this._placeCaretInListItem(items[remaining], caret.itemOffset ?? 0);
+            items[remaining].scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+            this.editorContent = refs[all[f].page];
+            this.activePageIndex.set(all[f].page);
+            return;
+          }
+          remaining -= items.length;
+        }
+      }
       // Łańcuch fragmentów: zjedź offsetem do fragmentu, w którym wypada pozycja.
       let idx = g;
       let off = caret.offset;
@@ -8829,6 +9852,49 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
    * akapit po ENTER, bez węzłów tekstowych) → karetka na początku bloku. Dzięki temu kursor
    * zostaje w nowej linii zamiast wracać do poprzedniej.
    */
+  /**
+   * Karetka w punkcie listy na offsetcie liczonym od początku punktu. Pusty punkt (sam znacznik
+   * lub `<br>`) → tuż za znacznikiem / na początku punktu — NIGDY w liście zagnieżdżonej ani
+   * w poprzednim punkcie.
+   */
+  private _placeCaretInListItem(li: HTMLLIElement, offset: number): void {
+    const sel = window.getSelection();
+    if (!sel) return;
+    const ownText = document.createTreeWalker(li, NodeFilter.SHOW_TEXT, {
+      acceptNode: node => {
+        const host = node.parentElement?.closest('ul, ol, li');
+        return host === li ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      },
+    });
+    const range = document.createRange();
+    let remaining = offset;
+    let last: Node | null = null;
+    for (let node = ownText.nextNode(); node; node = ownText.nextNode()) {
+      const atom = node.parentElement?.closest('[contenteditable="false"]');
+      const length = node.textContent?.length ?? 0;
+      if (atom && li.contains(atom)) { remaining -= length; continue; } // znacznik punktora
+      if (remaining <= length) {
+        range.setStart(node, Math.max(0, remaining));
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return;
+      }
+      remaining -= length;
+      last = node;
+    }
+    if (last) {
+      range.setStart(last, last.textContent?.length ?? 0);
+    } else {
+      const marker = li.querySelector(':scope > span.list-marker');
+      if (marker) range.setStartAfter(marker);
+      else range.setStart(li, 0);
+    }
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
   private _placeCaretAtTextOffset(block: HTMLElement, offset: number): void {
     const sel = window.getSelection();
     if (!sel) return;

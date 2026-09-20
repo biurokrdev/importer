@@ -6,6 +6,7 @@ using DocumentFormat.OpenXml.Wordprocessing;
 using D2ViewerEditor.Infrastructure.Services;
 using FluentAssertions;
 using NUnit.Framework;
+using W14 = DocumentFormat.OpenXml.Office2010.Word;
 
 namespace D2ViewerEditor.Infrastructure.UnitTests.Services;
 
@@ -107,6 +108,105 @@ public class SdtContentControlRoundTripTests
         outSdt.SdtProperties!.Elements<Tag>().First().Val!.Value.Should().Be("Imie");
         outSdt.SdtProperties.Elements<SdtContentText>().Should().ContainSingle();
         outSdt.Descendants<Text>().Any(t => t.Text == "Jan").Should().BeTrue();
+    }
+
+    private static SdtRun CheckboxSdt(bool isChecked, string checkedHex, string checkedFont,
+        string uncheckedHex, string uncheckedFont, string contentChar, string contentFont)
+    {
+        return new SdtRun(
+            new SdtProperties(
+                new Tag { Val = "Zgoda" },
+                new W14.SdtContentCheckBox(
+                    new W14.Checked { Val = isChecked ? W14.OnOffValues.One : W14.OnOffValues.Zero },
+                    new W14.CheckedState { Val = checkedHex, Font = checkedFont },
+                    new W14.UncheckedState { Val = uncheckedHex, Font = uncheckedFont })),
+            new SdtContentRun(new Run(
+                new RunProperties(new RunFonts { Ascii = contentFont, HighAnsi = contentFont }),
+                new Text(contentChar))));
+    }
+
+    [Test]
+    public void CheckBox_Reader_EmitsClickableContract()
+    {
+        var para = new Paragraph(
+            CheckboxSdt(false, "2612", "MS Gothic", "2610", "MS Gothic", "☐", "MS Gothic"),
+            new Run(new Text(" Wyrażam zgodę") { Space = SpaceProcessingModeValues.Preserve }));
+
+        using var ms = DocxWith(para);
+        var html = _reader.Convert(ms).Html;
+
+        html.Should().Contain("sdt-checkbox");
+        html.Should().Contain("data-sdt-checkbox=\"1\"");
+        html.Should().Contain("data-checked=\"0\"");
+        html.Should().Contain("contenteditable=\"false\"");
+        html.Should().Contain("data-sdt-props=");
+        html.Should().Contain("Wyrażam zgodę");
+    }
+
+    [Test]
+    public void CheckBox_WingdingsStates_AreMappedToUnicodeGlyphs()
+    {
+        var para = new Paragraph(
+            CheckboxSdt(true, "00FE", "Wingdings", "00A8", "Wingdings", "", "Wingdings"));
+
+        using var ms = DocxWith(para);
+        var html = System.Net.WebUtility.HtmlDecode(_reader.Convert(ms).Html);
+
+        html.Should().Contain("data-checked=\"1\"");
+        html.Should().Contain("data-checked-glyph=\"☑\"");
+        html.Should().Contain("data-unchecked-glyph=\"☐\"");
+        html.Should().NotContain("", "goły znak PUA renderuje się w przeglądarce jako pustka");
+    }
+
+    [Test]
+    public void CheckBox_ToggledInEditor_WritesCheckedStateAndGlyphInStateFont()
+    {
+        var para = new Paragraph(
+            CheckboxSdt(false, "00FE", "Wingdings", "00A8", "Wingdings", "", "Wingdings"));
+
+        using var ms = DocxWith(para);
+        var html = _reader.Convert(ms).Html;
+        // Klik w edytorze: data-checked 0 → 1 (glif w HTML nie ma znaczenia dla zapisu).
+        html = html.Replace("data-checked=\"0\"", "data-checked=\"1\"");
+
+        var bytes = _writer.Convert(html);
+        using var outDoc = WordprocessingDocument.Open(new MemoryStream(bytes), false);
+        var outSdt = outDoc.MainDocumentPart!.Document!.Body!.Descendants<SdtRun>().Single();
+
+        var checkBox = outSdt.SdtProperties!.GetFirstChild<W14.SdtContentCheckBox>()!;
+        checkBox.GetFirstChild<W14.Checked>()!.Val!.InnerText.Should().Be("1");
+        checkBox.GetFirstChild<W14.CheckedState>()!.Val!.Value.Should().Be("00FE");
+        checkBox.GetFirstChild<W14.CheckedState>()!.Font!.Value.Should().Be("Wingdings");
+        outSdt.SdtProperties!.Elements<Tag>().First().Val!.Value.Should().Be("Zgoda");
+
+        var run = outSdt.Descendants<Run>().Single();
+        ((int)run.GetFirstChild<Text>()!.Text[0]).Should().Be(0x00FE);
+        run.RunProperties!.RunFonts!.Ascii!.Value.Should().Be("Wingdings");
+    }
+
+    [Test]
+    public void CheckBox_InsertedInEditor_GetsWordDefaultDefinition()
+    {
+        const string html =
+            "<p><span class=\"sdt-inline sdt-checkbox\" contenteditable=\"false\" data-sdt-checkbox=\"1\""
+            + " data-checked=\"1\" data-checked-glyph=\"☒\" data-unchecked-glyph=\"☐\">☒</span> Punkt</p>";
+
+        var bytes = _writer.Convert(html);
+        using var outDoc = WordprocessingDocument.Open(new MemoryStream(bytes), false);
+        var body = outDoc.MainDocumentPart!.Document!.Body!;
+        var outSdt = body.Descendants<SdtRun>().Single();
+
+        var checkBox = outSdt.SdtProperties!.GetFirstChild<W14.SdtContentCheckBox>()!;
+        checkBox.GetFirstChild<W14.Checked>()!.Val!.InnerText.Should().Be("1");
+        checkBox.GetFirstChild<W14.CheckedState>()!.Val!.Value.Should().Be("2612");
+        checkBox.GetFirstChild<W14.UncheckedState>()!.Val!.Value.Should().Be("2610");
+        outSdt.Descendants<Text>().Single().Text.Should().Be("☒");
+        outSdt.Descendants<Run>().Single().RunProperties!.RunFonts!.Ascii!.Value.Should().Be("MS Gothic");
+        body.InnerText.Should().Contain("Punkt");
+
+        // Ponowny odczyt oddaje ten sam kontrakt (stan przeżywa pełny round-trip).
+        var reread = _reader.Convert(new MemoryStream(bytes)).Html;
+        reread.Should().Contain("data-sdt-checkbox=\"1\"").And.Contain("data-checked=\"1\"");
     }
 
     [Test]

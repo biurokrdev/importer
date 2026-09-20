@@ -317,6 +317,150 @@ public class ListNumberingFidelityTests
         return (items, numbering);
     }
 
+    // ── Pełna definicja listy (data-list-abstracts): poziomy NIEużyte w treści ──────────────
+
+    private static AbstractNum OutlineAbstract(int id, MultiLevelValues mlt)
+    {
+        var abs = new AbstractNum { AbstractNumberId = id };
+        abs.Append(new MultiLevelType { Val = mlt });
+        (NumberFormatValues fmt, string text, int left)[] defs =
+        [
+            (NumberFormatValues.Decimal, "%1)", 360),
+            (NumberFormatValues.LowerLetter, "%2)", 720),
+            (NumberFormatValues.LowerRoman, "%3)", 1080),
+        ];
+        for (var i = 0; i < defs.Length; i++)
+        {
+            var level = Lvl(i, defs[i].fmt, defs[i].text);
+            level.Append(new PreviousParagraphProperties(
+                new Indentation { Left = defs[i].left.ToString(), Hanging = "360" }));
+            abs.Append(level);
+        }
+        return abs;
+    }
+
+    [Test]
+    public void RoundTrip_UnusedLevels_KeepSourceDefinition_NotDefaultLadder()
+    {
+        // Treść używa TYLKO poziomu 0. Dotąd eksport odtwarzał poziomy 1–2 z drabinki domyślnej
+        // („a." / „i." z wcięciem 1440/2160) — po Tab w Wordzie dziecko listy wyglądało inaczej
+        // niż w oryginale („a)" / „i)").
+        using var ms = BuildDocx(
+            [OutlineAbstract(0, MultiLevelValues.Multilevel)], [Num(1, 0)],
+            [ListItem("Jeden", 1, 0), ListItem("Dwa", 1, 0)]);
+
+        var html = _reader.Convert(ms).Html;
+        html.Should().Contain("data-list-abstracts=");
+
+        var (_, numbering) = ReadListParagraphs(_writer.Convert(html));
+        var abs = numbering.Elements<AbstractNum>().Single();
+        abs.MultiLevelType!.Val!.Value.Should().Be(MultiLevelValues.Multilevel);
+        var levels = abs.Elements<Level>().ToList();
+        levels.Should().HaveCount(3, "oryginał definiuje 3 poziomy — bez dorabiania drabinki do 9");
+        levels[1].NumberingFormat!.Val!.Value.Should().Be(NumberFormatValues.LowerLetter);
+        levels[1].LevelText!.Val!.Value.Should().Be("%2)");
+        levels[1].PreviousParagraphProperties!.GetFirstChild<Indentation>()!.Left!.Value.Should().Be("720");
+        levels[2].NumberingFormat!.Val!.Value.Should().Be(NumberFormatValues.LowerRoman);
+        levels[2].LevelText!.Val!.Value.Should().Be("%3)");
+    }
+
+    [Test]
+    public void RoundTrip_ListStartingAtDeeperLevel_KeepsParentLevelNumbered()
+    {
+        // Lista w komórce zaczynająca się od ilvl=1 („1.1."): poziom 0 nie występuje w treści.
+        // Dotąd wychodził jako PUNKTOR, więc Word renderował etykietę „.1." zamiast „1.1.".
+        var abs = Abstract(0,
+            Lvl(0, NumberFormatValues.Decimal, "%1."),
+            Lvl(1, NumberFormatValues.Decimal, "%1.%2."));
+        using var ms = BuildDocx([abs], [Num(1, 0)], [ListItem("W komórce", 1, 1)]);
+
+        var html = _reader.Convert(ms).Html;
+        var (items, numbering) = ReadListParagraphs(_writer.Convert(html));
+
+        items.Should().ContainSingle().Which.ilvl.Should().Be(1);
+        var levels = numbering.Elements<AbstractNum>().Single().Elements<Level>().ToList();
+        levels[0].NumberingFormat!.Val!.Value.Should().Be(NumberFormatValues.Decimal);
+        levels[0].LevelText!.Val!.Value.Should().Be("%1.");
+        levels[1].LevelText!.Val!.Value.Should().Be("%1.%2.");
+    }
+
+    [Test]
+    public void Writer_DeeperLevelWithoutSourceDefinitions_ParentIsNotBullet()
+    {
+        // Ten sam przypadek BEZ data-list-abstracts (HTML sprzed zmiany / lista z edytora).
+        const string html =
+            "<ol data-num-id=\"1\" data-ilvl=\"1\" data-num-fmt=\"decimal\" data-lvl-text=\"%1.%2.\"><li>W komórce</li></ol>";
+
+        var (_, numbering) = ReadListParagraphs(_writer.Convert(html));
+
+        var level0 = numbering.Elements<AbstractNum>().Single().Elements<Level>()
+            .Single(l => l.LevelIndex!.Value == 0);
+        level0.NumberingFormat!.Val!.Value.Should().NotBe(NumberFormatValues.Bullet);
+    }
+
+    [Test]
+    public void Writer_SameListFragmentOnNewLevel_ContributesItsLevelDefinition()
+    {
+        // Punkt przeniesiony w edytorze (Tab) = osobny fragment TEJ SAMEJ listy z data-ilvl=1.
+        // Dotąd fragment o znanym data-num-id nie dosyłał definicji poziomu do abstraktu.
+        const string html =
+            "<ol data-num-id=\"1\" data-ilvl=\"0\" data-num-fmt=\"decimal\" data-lvl-text=\"%1)\"><li>A</li></ol>" +
+            "<ol data-num-id=\"1\" data-ilvl=\"1\" data-num-fmt=\"lowerLetter\" data-lvl-text=\"%2)\" data-ind-left-tw=\"720\" data-ind-hanging-tw=\"360\"><li>A.a</li></ol>" +
+            "<ol data-num-id=\"1\" data-ilvl=\"0\" data-num-fmt=\"decimal\" data-lvl-text=\"%1)\"><li>B</li></ol>";
+
+        var (items, numbering) = ReadListParagraphs(_writer.Convert(html));
+
+        items.Select(i => i.ilvl).Should().Equal(0, 1, 0);
+        items.Select(i => i.numId).Distinct().Should().ContainSingle("jedna lista = jedna instancja");
+        var level1 = numbering.Elements<AbstractNum>().Single().Elements<Level>()
+            .Single(l => l.LevelIndex!.Value == 1);
+        level1.NumberingFormat!.Val!.Value.Should().Be(NumberFormatValues.LowerLetter);
+        level1.LevelText!.Val!.Value.Should().Be("%2)");
+        level1.PreviousParagraphProperties!.GetFirstChild<Indentation>()!.Left!.Value.Should().Be("720");
+    }
+
+    [Test]
+    public void RoundTrip_NumFmtOutsideSdkEnum_DoesNotCrashImportOrExport()
+    {
+        // Generator klienta / nowszy Word potrafi zapisać w:numFmt spoza enumu SDK. Dokument musi
+        // się OTWORZYĆ i ZAPISAĆ (lista degraduje do numeracji dziesiętnej), a nie wywalić konwersję.
+        var level = new Level { LevelIndex = 0 };
+        level.Append(new StartNumberingValue { Val = 1 });
+        var numFmt = new NumberingFormat();
+        numFmt.SetAttribute(new OpenXmlAttribute("w", "val",
+            "http://schemas.openxmlformats.org/wordprocessingml/2006/main", "nieznanyFormatXyz"));
+        level.Append(numFmt);
+        level.Append(new LevelText { Val = "%1." });
+        var abs = new AbstractNum { AbstractNumberId = 0 };
+        abs.Append(new MultiLevelType { Val = MultiLevelValues.HybridMultilevel });
+        abs.Append(level);
+        using var ms = BuildDocx([abs], [Num(1, 0)], [ListItem("Punkt", 1, 0), ListItem("Drugi", 1, 0)]);
+
+        string html = null!;
+        FluentActions.Invoking(() => html = _reader.Convert(ms).Html).Should().NotThrow();
+        html.Should().Contain("Punkt").And.Contain("Drugi");
+
+        byte[] docx = null!;
+        FluentActions.Invoking(() => docx = _writer.Convert(html)).Should().NotThrow();
+        var (items, numbering) = ReadListParagraphs(docx);
+        items.Should().HaveCount(2);
+        // Token wraca do pliku 1:1 — nie jest po cichu zamieniany na „decimal".
+        numbering.Descendants<Level>().First(l => l.LevelIndex!.Value == 0)
+            .NumberingFormat!.Val!.InnerText.Should().Be("nieznanyFormatXyz");
+    }
+
+    [Test]
+    public void Writer_CorruptedListAbstractsAttribute_FallsBackWithoutThrowing()
+    {
+        const string html =
+            "<div class=\"document-content\" data-list-abstracts=\"{nie-json\">" +
+            "<ol data-num-id=\"1\" data-abstract-num-id=\"0\" data-ilvl=\"0\" data-num-fmt=\"decimal\"><li>A</li></ol></div>";
+
+        var (items, _) = ReadListParagraphs(_writer.Convert(html));
+
+        items.Should().ContainSingle();
+    }
+
     [Test]
     public void Writer_SameDataNumId_SharesOneNumberingInstance()
     {

@@ -274,7 +274,12 @@ export function synthesizeBulletMarker(container: Element): HTMLElement | null {
   const span = document.createElement('span');
   span.className = 'list-marker';
   span.setAttribute('contenteditable', 'false');
-  span.setAttribute('style', 'display:inline-block;min-width:1.2em;margin-right:0.4em;');
+  // Ze znanym wysunięciem (--ind-hanging z readera / listy pól wyboru z edytora) marker ma
+  // DOKŁADNIE jego szerokość — jak markery emitowane przez reader (tekst stoi na wcięciu).
+  const hanging = container instanceof HTMLElement ? container.style.getPropertyValue('--ind-hanging').trim() : '';
+  span.setAttribute('style', hanging
+    ? `display:inline-block;min-width:${hanging};margin-right:0;`
+    : 'display:inline-block;min-width:1.2em;margin-right:0.4em;');
   span.textContent = bulletGlyphFromContract(attrs.lvlText, container.getAttribute('data-bullet-font'));
   return span;
 }

@@ -15,6 +15,7 @@ using A = DocumentFormat.OpenXml.Drawing;
 using Pic = DocumentFormat.OpenXml.Drawing.Pictures;
 using Wpg = DocumentFormat.OpenXml.Office2010.Word.DrawingGroup;
 using Wps = DocumentFormat.OpenXml.Office2010.Word.DrawingShape;
+using W14 = DocumentFormat.OpenXml.Office2010.Word;
 using DomainFootnote = D2ViewerEditor.Domain.Models.Footnote;
 using WpFootnote = DocumentFormat.OpenXml.Wordprocessing.Footnote;
 using DomainEndnote = D2ViewerEditor.Domain.Models.Endnote;
@@ -42,6 +43,9 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
     private readonly List<DocumentStyle> _documentStyles = new();
     // Cache: numPicBulletId -> data URI obrazka punktatora (z części numbering)
     private readonly Dictionary<int, string> _picBulletDataUris = new();
+    // Abstrakty numeracji UŻYTE w treści (abstractNumId → pierwszy numId) — ich pełne definicje
+    // (9 poziomów + multiLevelType) jadą do HTML w data-list-abstracts kontenera .document-content.
+    private readonly Dictionary<int, int> _usedListAbstracts = new();
     private int _imageCounter = 0;
     private NumberingDefinitionsPart? _numberingPart;
     private ThemePart? _themePart;
@@ -239,6 +243,7 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
         _rawStyles.Clear();
         _documentStyles.Clear();
         _picBulletDataUris.Clear();
+        _usedListAbstracts.Clear();
         _listCounters.Clear();
         _appliedStartOverrides.Clear();
         _imageCounter = 0;
@@ -1337,6 +1342,7 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
             ? containerCss + $"line-height:{containerLineHeight};"
             : containerCss;
 
+        var wrapperTagStart = html.Length;
         if (bodyContainerCss.Length > 0 || containerAttrs.Length > 0)
             html.Append($"<div class=\"document-content\"{containerAttrs} style=\"{bodyContainerCss}\">");
         else
@@ -1401,8 +1407,80 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
             }
         }
 
+        // Pełne definicje użytych list — znane dopiero PO konwersji treści, więc dopinamy je
+        // do już wyemitowanego tagu kontenera.
+        var abstractsAttr = BuildListAbstractsAttribute();
+        if (abstractsAttr.Length > 0)
+            html.Insert(wrapperTagStart + "<div class=\"document-content\"".Length, abstractsAttr);
+
         html.Append("</div>");
         return html.ToString();
+    }
+
+    /// <summary>
+    /// <c>data-list-abstracts</c>: JSON {abstractNumId → {mlt, levels[9]}} z PEŁNĄ definicją każdej
+    /// listy użytej w treści. Kontenery ul/ol niosą definicję tylko SWOJEGO poziomu — bez tego
+    /// eksport odtwarzał poziomy nieużyte w dokumencie z drabinki domyślnej (po Tab w Wordzie
+    /// „a)" stawało się „a."), poziom-rodzic nieobecny w treści wychodził jako punktor (etykieta
+    /// „.1." zamiast „1.1."), a w:multiLevelType ginął. Klucze poziomu = nazwy atrybutów data-*
+    /// kontenera bez prefiksu (jedno źródło parsowania w writerze i w GUI — zmiana poziomu Tab).
+    /// Poziomy z punktorem graficznym i z pełnym nadpisaniem instancji są pomijane.
+    /// </summary>
+    private string BuildListAbstractsAttribute()
+    {
+        if (_usedListAbstracts.Count == 0 || _numberingPart?.Numbering == null) return string.Empty;
+
+        var abstracts = new SortedDictionary<string, object>(StringComparer.Ordinal);
+        foreach (var (abstractId, numId) in _usedListAbstracts)
+        {
+            var abstractNum = _numberingPart.Numbering.Elements<AbstractNum>()
+                .FirstOrDefault(a => a.AbstractNumberId?.Value == abstractId);
+            var levels = new List<Dictionary<string, string>>();
+            for (var lvl = 0; lvl < 9; lvl++)
+            {
+                var numPr = new NumberingProperties(
+                    new NumberingLevelReference { Val = lvl }, new NumberingId { Val = numId });
+                var (levelDef, _, fromOverride) = FindLevelDefinition(numId, lvl);
+                if (levelDef == null || fromOverride) continue;
+                var info = GetListLevelInfo(numPr, lvl);
+                if (info.PicBulletId >= 0) continue;
+
+                var level = new Dictionary<string, string>
+                {
+                    ["ilvl"] = lvl.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    ["tag"] = info.Tag,
+                    ["list-style"] = info.ListStyleType,
+                    ["num-fmt"] = info.FmtToken,
+                };
+                if (info.Start > 1) level["start"] = info.Start.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (info.LvlText != null) level["lvl-text"] = info.LvlText;
+                if (!string.IsNullOrEmpty(info.BulletFont)) level["bullet-font"] = info.BulletFont;
+                if (info.SuffixToken != null) level["suffix"] = info.SuffixToken;
+                if (info.IsLegal) level["is-legal"] = "1";
+                if (info.LvlRestart >= 0) level["lvl-restart"] = info.LvlRestart.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (info.IndLeftTw != null) level["ind-left-tw"] = info.IndLeftTw;
+                if (info.IndHangingTw != null) level["ind-hanging-tw"] = info.IndHangingTw;
+                if (info.IndFirstLineTw != null) level["ind-first-line-tw"] = info.IndFirstLineTw;
+                if (info.MarkerColorHex != null) level["marker-color"] = info.MarkerColorHex;
+                if (info.MarkerColorCss != null) level["marker-color-css"] = info.MarkerColorCss;
+                if (info.MarkerSizeHalfPoints != null) level["marker-size"] = info.MarkerSizeHalfPoints;
+                levels.Add(level);
+            }
+            if (levels.Count == 0) continue;
+
+            var entry = new Dictionary<string, object> { ["levels"] = levels };
+            var multiLevelType = abstractNum?.MultiLevelType?.Val;
+            if (multiLevelType != null && multiLevelType.HasValue)
+                entry["mlt"] = ((DocumentFormat.OpenXml.IEnumValue)multiLevelType.Value).Value;
+            abstracts[abstractId.ToString(System.Globalization.CultureInfo.InvariantCulture)] = entry;
+        }
+        if (abstracts.Count == 0) return string.Empty;
+
+        var json = System.Text.Json.JsonSerializer.Serialize(abstracts, new System.Text.Json.JsonSerializerOptions
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        });
+        return $" data-list-abstracts=\"{System.Net.WebUtility.HtmlEncode(json)}\"";
     }
 
     /// <summary>
@@ -1629,7 +1707,11 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
         var identityAttrs = new StringBuilder();
         identityAttrs.Append($" data-num-id=\"{firstNumId}\"");
         var abstractId = ResolveAbstractNumId(firstNumId);
-        if (abstractId >= 0) identityAttrs.Append($" data-abstract-num-id=\"{abstractId}\"");
+        if (abstractId >= 0)
+        {
+            identityAttrs.Append($" data-abstract-num-id=\"{abstractId}\"");
+            _usedListAbstracts.TryAdd(abstractId, firstNumId);
+        }
         identityAttrs.Append($" data-ilvl=\"{firstLevel}\"");
         identityAttrs.Append($" data-num-fmt=\"{firstInfo.FmtToken}\"");
         if (firstInfo.Start > 1) identityAttrs.Append($" data-start=\"{firstInfo.Start}\"");
@@ -3824,6 +3906,15 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
         var content = sdtRun.GetFirstChild<SdtContentRun>();
         if (content == null) return;
 
+        var checkboxAttrs = BuildSdtCheckboxAttrs(sdtRun.SdtProperties, out var checkboxGlyph);
+        if (checkboxAttrs.Length > 0)
+        {
+            html.Append($"<span class=\"sdt-inline sdt-checkbox\"{BuildSdtDataAttrs(sdtRun.SdtProperties)}{checkboxAttrs}{SdtCheckboxGlyphCss(content)}>");
+            html.Append(System.Net.WebUtility.HtmlEncode(checkboxGlyph));
+            html.Append("</span>");
+            return;
+        }
+
         html.Append($"<span class=\"sdt-inline\"{BuildSdtDataAttrs(sdtRun.SdtProperties)}>");
         var innerStart = html.Length;
         AppendComplexFieldContent(content.Elements(), html, state, document, sourcePart);
@@ -4218,9 +4309,22 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
     }
 
     /// <summary>Token formatu numeracji do round-tripu w data-num-fmt (nazwy z w:numFmt).</summary>
+    /// <summary>
+    /// w:numFmt jako enum SDK albo null, gdy wartość jest SPOZA enumu (generator klienta, nowsze
+    /// formaty Worda): getter .Value rzuca wtedy FormatException i kładł import CAŁEGO dokumentu.
+    /// Surowy token i tak jedzie do HTML przez NumFmtToken (InnerText).
+    /// </summary>
+    private static NumberFormatValues? SafeNumFmt(Level? levelDef)
+    {
+        var val = levelDef?.NumberingFormat?.Val;
+        if (val == null) return null;
+        try { return val.Value; }
+        catch (FormatException) { return null; }
+    }
+
     private static string NumFmtToken(Level? levelDef)
     {
-        var fmt = levelDef?.NumberingFormat?.Val?.Value;
+        var fmt = SafeNumFmt(levelDef);
         if (fmt == NumberFormatValues.Decimal) return "decimal";
         if (fmt == NumberFormatValues.DecimalZero) return "decimalZero";
         if (fmt == NumberFormatValues.LowerLetter) return "lowerLetter";
@@ -4296,7 +4400,7 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
         var (levelDef, startOverride, fromInstanceOverride) = FindLevelDefinition(numId.Value, level);
         if (levelDef == null) return fallback;
 
-        var numFmt = levelDef.NumberingFormat?.Val?.Value;
+        var numFmt = SafeNumFmt(levelDef);
         var levelText = levelDef.LevelText?.Val?.Value ?? string.Empty;
         // Word zapisuje krój punktatora w jednym z atrybutów RunFonts (Ascii/HighAnsi/Cs).
         // Bierzemy pierwszy niepusty — typowo dla Wingdings będzie to HighAnsi.
@@ -9232,6 +9336,69 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Formant „pole wyboru" (w14:checkbox). Zwraca atrybuty kontraktu GUI albo pusty ciąg,
+    /// gdy formant nie jest polem wyboru: <c>data-sdt-checkbox="1"</c>, <c>data-checked</c>
+    /// oraz glify obu stanów (<c>data-checked-glyph</c>/<c>data-unchecked-glyph</c>) już
+    /// zmapowane na Unicode (stan może być zdefiniowany w Wingdings — goły kod byłby tofu).
+    /// Klik w edytorze przełącza <c>data-checked</c> i glif; writer odtwarza z tego
+    /// <c>w14:checked</c> i run treści w foncie stanu (definicja stanów wraca z data-sdt-props).
+    /// </summary>
+    private static string BuildSdtCheckboxAttrs(SdtProperties? props, out string glyph)
+    {
+        glyph = string.Empty;
+        var checkBox = props?.GetFirstChild<W14.SdtContentCheckBox>();
+        if (checkBox == null) return string.Empty;
+
+        // w14:checked bez w14:val = zaznaczone; wartość czytana z InnerText (ADR-0108 r.9:
+        // typowany OnOff gubi "0").
+        var checkedEl = checkBox.GetFirstChild<W14.Checked>();
+        var rawChecked = checkedEl?.Val?.InnerText;
+        var isChecked = checkedEl != null && rawChecked is null or "1" or "true" or "on";
+
+        var checkedGlyph = SdtCheckboxStateGlyph(
+            checkBox.GetFirstChild<W14.CheckedState>()?.Val?.Value,
+            checkBox.GetFirstChild<W14.CheckedState>()?.Font?.Value, "☒");
+        var uncheckedGlyph = SdtCheckboxStateGlyph(
+            checkBox.GetFirstChild<W14.UncheckedState>()?.Val?.Value,
+            checkBox.GetFirstChild<W14.UncheckedState>()?.Font?.Value, "☐");
+
+        glyph = isChecked ? checkedGlyph : uncheckedGlyph;
+        return $" data-sdt-checkbox=\"1\" data-checked=\"{(isChecked ? "1" : "0")}\""
+            + $" data-checked-glyph=\"{System.Net.WebUtility.HtmlEncode(checkedGlyph)}\""
+            + $" data-unchecked-glyph=\"{System.Net.WebUtility.HtmlEncode(uncheckedGlyph)}\""
+            + " contenteditable=\"false\"";
+    }
+
+    /// <summary>Glif stanu pola wyboru (hex code point + font) → Unicode; brak definicji → domyślny Worda.</summary>
+    private static string SdtCheckboxStateGlyph(string? hexCode, string? font, string fallback)
+    {
+        if (string.IsNullOrEmpty(hexCode)
+            || !int.TryParse(hexCode, System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture, out var code)
+            || code <= 0x20 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF))
+            return fallback;
+        var mapped = MapBulletChar(code, font);
+        return string.IsNullOrEmpty(mapped) ? fallback : mapped;
+    }
+
+    /// <summary>
+    /// Rozmiar/kolor glifu pola wyboru z pierwszego runu treści formantu (font pomijamy —
+    /// glif jest już Unicode, a font stanu bywa symboliczny).
+    /// </summary>
+    private static string SdtCheckboxGlyphCss(OpenXmlElement? content)
+    {
+        var rPr = content?.Descendants<Run>().FirstOrDefault()?.RunProperties;
+        if (rPr == null) return string.Empty;
+        var css = new StringBuilder();
+        if (int.TryParse(rPr.FontSize?.Val?.Value, out var half) && half > 0)
+            css.Append(System.Globalization.CultureInfo.InvariantCulture, $"font-size:{half / 2.0:0.##}pt;");
+        var color = rPr.Color?.Val?.Value;
+        if (!string.IsNullOrEmpty(color) && Regex.IsMatch(color, "^[0-9A-Fa-f]{6}$"))
+            css.Append($"color:#{color};");
+        return css.Length > 0 ? $" style=\"{css}\"" : string.Empty;
+    }
+
     private string ConvertSdtBlockToHtml(SdtBlock sdtBlock, WordprocessingDocument document, OpenXmlPart? sourcePart = null)
     {
         var html = new StringBuilder();
@@ -9294,6 +9461,12 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
 
         var props = sdtRun.SdtProperties;
         var dataAttrs = BuildSdtDataAttrs(props);
+
+        // Pole wyboru (w14:checkbox): atomowy, klikalny glif zamiast edytowalnej treści.
+        var checkboxAttrs = BuildSdtCheckboxAttrs(props, out var checkboxGlyph);
+        if (checkboxAttrs.Length > 0)
+            return $"<span class=\"sdt-inline sdt-checkbox\"{dataAttrs}{checkboxAttrs}{SdtCheckboxGlyphCss(content)}>"
+                + $"{System.Net.WebUtility.HtmlEncode(checkboxGlyph)}</span>";
 
         var inner = new StringBuilder();
         foreach (var el in content.Elements())

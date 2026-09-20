@@ -525,6 +525,28 @@ img[data-legacy-graphic='blank'] {
   user-select: none;
 }
 
+/* Pola wyboru — formant w14:checkbox (span.sdt-checkbox) i punktor listy pól wyboru —
+   przełączane klikiem (WysiwygEditorComponent._toggleCheckboxFromClick). Lista rozpoznawana
+   po data-lvl-text: kody Wingdings w PUA (tak zapisuje Word) albo goły glif Unicode. */
+.editor-content .sdt-checkbox {
+  user-select: none;
+}
+
+.wysiwyg-editor-wrapper:not(.read-only) .editor-content .sdt-checkbox,
+.wysiwyg-editor-wrapper:not(.read-only) .editor-content :is(ul, ol):is(
+    [data-lvl-text='\f0a8'], [data-lvl-text='\f071'], [data-lvl-text='\f06f'], [data-lvl-text='\f072'],
+    [data-lvl-text='\f0fe'], [data-lvl-text='\f0fd'], [data-lvl-text='\f0fc'],
+    [data-lvl-text='☐'], [data-lvl-text='❑'], [data-lvl-text='□'], [data-lvl-text='❒'], [data-lvl-text='◻'],
+    [data-lvl-text='☑'], [data-lvl-text='☒'], [data-lvl-text='✔'], [data-lvl-text='✓']
+  ) > li > .list-marker {
+  cursor: pointer;
+}
+
+.wysiwyg-editor-wrapper:not(.read-only) .editor-content .sdt-checkbox:hover {
+  background: rgba(0, 102, 204, 0.12);
+  border-radius: 2px;
+}
+
 /* Etykiety list DOCX liczone silnikiem (data-list-label z list-label.util) — natywne
    markery przeglądarki nie umieją szablonów wielopoziomowych ("2.4.1."), sufiksów
    lvlText ("1)"), numeracji legal ani kontynuacji fragmentów po edycji. Pseudo-element
@@ -563,10 +585,31 @@ img[data-legacy-graphic='blank'] {
 /* Ze znanym wysunięciem (w:ind hanging, var z readera) etykieta stoi jak w Wordzie:
    LEWA krawędź na (wcięcie tekstu − hanging), a nie prawą krawędzią przy tekście
    (lvlJc=left — domyślne wyrównanie znacznika Worda). */
+/* Etykieta W PRZEPŁYWIE (inline-block o szerokości wysunięcia), nie absolutna: gdy numer jest
+   szerszy niż wysunięcie („1.1.1." przy hanging 25 pt — typowe dla 3. poziomu list
+   wielopoziomowych), Word odsuwa tekst za numer; etykieta absolutna NACHODZIŁA na tekst
+   („1.1.1S1 …"). Ten sam układ co span.list-marker punktorów: li cofa pierwszą linię o
+   wysunięcie, etykieta je wypełnia, linie zawijane stoją na wcięciu tekstu. */
+.editor-content :is(ul, ol)[style*='--ind-hanging'] > li[data-list-label],
+.editor-content li[data-list-label][style*='--ind-hanging'] {
+  text-indent: calc(-1 * var(--ind-hanging));
+}
+
 .editor-content :is(ul, ol)[style*='--ind-hanging'] > li[data-list-label]::before,
 .editor-content li[data-list-label][style*='--ind-hanging']::before {
-  right: auto;
-  left: calc(-1 * var(--ind-hanging));
+  position: static;
+  display: inline-block;
+  box-sizing: border-box;
+  min-width: var(--ind-hanging);
+  text-indent: 0;
+  /* border-box: odstęp mieści się W wysunięciu, gdy numer jest wąski (tekst dokładnie na
+     wcięciu), a gdy numer je przerasta — zostaje przerwą między numerem a tekstem. */
+  padding-right: 0.3em;
+}
+
+.editor-content :is(ul, ol)[style*='--ind-hanging'] > li[data-list-label][data-list-suffix='nothing']::before,
+.editor-content li[data-list-label][style*='--ind-hanging'][data-list-suffix='nothing']::before {
+  min-width: 0;
 }
 
 .editor-content li[data-list-label][data-list-suffix='nothing']::before {

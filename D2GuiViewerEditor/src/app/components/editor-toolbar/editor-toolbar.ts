@@ -151,8 +151,9 @@ export class EditorToolbarComponent {
       return;
     }
     this.showStyleDropdown.set(false);
+    this.showCheckboxMenu.set(false);
   }
-  
+
   @Input() set editorState(state: EditorState | null) {
     this._editorState = state;
     this.updateFromEditorState(state);
@@ -304,6 +305,7 @@ export class EditorToolbarComponent {
    * Przełącza dropdown stylów
    */
   toggleStyleDropdown(): void {
+    this.showCheckboxMenu.set(false);
     this.showStyleDropdown.update(v => !v);
   }
 
@@ -459,6 +461,19 @@ export class EditorToolbarComponent {
    */
   executeCommand(cmd: EditorCommand, value?: string): void {
     this.command.emit({ command: cmd, value });
+  }
+
+  /** Menu „Pola wyboru" (lista ☐ / formant zawartości / zaznacz-odznacz). */
+  readonly showCheckboxMenu = signal(false);
+
+  toggleCheckboxMenu(): void {
+    this.showStyleDropdown.set(false);
+    this.showCheckboxMenu.update(v => !v);
+  }
+
+  runCheckboxCommand(cmd: 'checkboxList' | 'insertCheckboxControl' | 'toggleCheckboxBullet'): void {
+    this.showCheckboxMenu.set(false);
+    this.executeCommand(cmd);
   }
 
   /**

@@ -14,6 +14,7 @@ using A = DocumentFormat.OpenXml.Drawing;
 using V = DocumentFormat.OpenXml.Vml;
 using Wp = DocumentFormat.OpenXml.Drawing.Wordprocessing;
 using Wps = DocumentFormat.OpenXml.Office2010.Word.DrawingShape;
+using W14 = DocumentFormat.OpenXml.Office2010.Word;
 using DomainFootnote = D2ViewerEditor.Domain.Models.Footnote;
 using WpFootnote = DocumentFormat.OpenXml.Wordprocessing.Footnote;
 using DomainEndnote = D2ViewerEditor.Domain.Models.Endnote;
@@ -50,6 +51,10 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
     // fragment współdzielący abstrakt może dosłać definicje brakujących poziomów
     // (UpgradeSharedAbstractLevels), ale nigdy nie podmienia już zdefiniowanych.
     private readonly Dictionary<int, HashSet<int>> _specLevelsByAbstract = new();
+    // Pełne definicje list z data-list-abstracts kontenera .document-content (klucz = data-abstract-num-id):
+    // poziomy NIEużyte w treści + w:multiLevelType — bez nich eksport odtwarzał je z drabinki domyślnej.
+    private readonly Dictionary<string, (string? MultiLevelType, Dictionary<int, HtmlListLevelSpec> Levels)> _sourceAbstractDefs = new();
+    private readonly Dictionary<int, int> _abstractIdByNumId = new();
     // Deduplikacja obrazów punktatorów: data URI → numPicBulletId (jeden w:numPicBullet
     // dla wielu poziomów/list używających tego samego obrazu).
     private readonly Dictionary<string, int> _picBulletIdByDataUri = new();
@@ -190,6 +195,8 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
             _picBulletLevelsByAbstract.Clear();
             _picBulletLevelsByNum.Clear();
             _specLevelsByAbstract.Clear();
+            _sourceAbstractDefs.Clear();
+            _abstractIdByNumId.Clear();
             _picBulletIdByDataUri.Clear();
             _picBulletId = 1;
             _numberingId = 1;
@@ -225,6 +232,7 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
             var htmlDoc = new HtmlDocument();
             htmlDoc.LoadHtml(html);
             CaptureDocumentDefaults(htmlDoc);
+            CaptureSourceListAbstracts(htmlDoc);
             // Kolumny sekcji bazowej (0) z kontenera → geometria pierwszej sekcji. W dokumencie
             // wielosekcyjnym pierwszy marker zamknie tę sekcję z jej kolumnami; sekcje ≥1 niosą
             // własne kolumny w markerach (ADR-0039).
@@ -1730,6 +1738,21 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
             if (htmlListId.Length > 0 && _numIdByHtmlList.TryGetValue(htmlListId, out var existingNumId))
             {
                 numId = existingNumId;
+                // Fragment TEJ SAMEJ instancji może nieść poziom, którego fragment tworzący abstrakt
+                // nie widział (punkt przeniesiony Tab/Shift+Tab w edytorze = osobny ul/ol z data-ilvl).
+                if (_abstractIdByNumId.TryGetValue(numId, out var reusedAbstractId))
+                {
+                    var reuseFormats = new Dictionary<int, bool>();
+                    ScanListLevels(node, ordered, level, reuseFormats);
+                    var reusePics = new Dictionary<int, string?>();
+                    ScanPictureBulletLevels(node, level, reusePics);
+                    var reuseSpecs = new Dictionary<int, HtmlListLevelSpec>();
+                    ScanListLevelSpecs(node, level, reuseSpecs);
+                    UpgradeSharedAbstractLevels(reusedAbstractId, reuseFormats,
+                        reusePics.Where(kv => !reuseSpecs.TryGetValue(kv.Key, out var rs) || !rs.IsLvlOverride)
+                            .ToDictionary(kv => kv.Key, kv => kv.Value),
+                        reuseSpecs.Where(kv => !kv.Value.IsLvlOverride).ToDictionary(kv => kv.Key, kv => kv.Value));
+                }
             }
             else
             {
@@ -1778,7 +1801,9 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
                 }
                 else
                 {
-                    abstractNumId = CreateAbstractNumbering(levelFormats, abstractPicLevels, abstractSpecs);
+                    _sourceAbstractDefs.TryGetValue(htmlAbstractId, out var sourceDef);
+                    abstractNumId = CreateAbstractNumbering(levelFormats, abstractPicLevels, abstractSpecs,
+                        sourceDef.Levels, sourceDef.MultiLevelType);
                     if (htmlAbstractId.Length > 0)
                         _abstractIdByHtmlAbstract[htmlAbstractId] = abstractNumId;
                 }
@@ -1800,6 +1825,7 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
                 }
 
                 numId = CreateNumberingInstance(abstractNumId, startOverrides, fullLevelOverrides);
+                _abstractIdByNumId[numId] = abstractNumId;
 
                 var numPicLevels = new HashSet<int>(instancePicLevels);
                 if (_picBulletLevelsByAbstract.TryGetValue(abstractNumId, out var picLevels))
@@ -1983,23 +2009,83 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
     /// </summary>
     private static void ScanListLevelSpecs(HtmlNode node, int level, Dictionary<int, HtmlListLevelSpec> specs)
     {
-        if (!specs.ContainsKey(level))
+        if (!specs.ContainsKey(level)
+            && ParseLevelSpec(name => node.GetAttributeValue("data-" + name, ""), deEntitize: true) is { } parsed)
         {
-            var fmt = node.GetAttributeValue("data-num-fmt", "");
-            var lvlText = node.GetAttributeValue("data-lvl-text", "");
-            var startRaw = node.GetAttributeValue("data-start", "");
-            var bulletFont = node.GetAttributeValue("data-bullet-font", "");
-            var startOverrideRaw = node.GetAttributeValue("data-start-override", "");
-            var suffix = node.GetAttributeValue("data-suffix", "");
-            var isLegal = node.GetAttributeValue("data-is-legal", "") == "1";
-            var lvlRestartRaw = node.GetAttributeValue("data-lvl-restart", "");
-            var indLeft = node.GetAttributeValue("data-ind-left-tw", "");
-            var indHanging = node.GetAttributeValue("data-ind-hanging-tw", "");
-            var indFirstLine = node.GetAttributeValue("data-ind-first-line-tw", "");
-            var isLvlOverride = node.GetAttributeValue("data-lvl-override", "") == "1";
-            var markerColorRaw = node.GetAttributeValue("data-marker-color", "");
+            specs[level] = parsed;
+        }
+
+        foreach (var child in node.ChildNodes)
+        {
+            if (child.Name.ToLower() != "li") continue;
+            var nested = child.SelectNodes("./ul|./ol");
+            if (nested == null) continue;
+            foreach (var nestedList in nested)
+                ScanListLevelSpecs(nestedList, ResolveListLevel(nestedList, level + 1), specs);
+        }
+    }
+
+    /// <summary>
+    /// Wczytuje data-list-abstracts kontenera .document-content (reader: pełne definicje list
+    /// użytych w treści). Uszkodzony/nieobecny atrybut = brak definicji źródłowych (dotychczasowe
+    /// zachowanie: drabinka domyślna dla poziomów nieobecnych w treści).
+    /// </summary>
+    private void CaptureSourceListAbstracts(HtmlDocument htmlDoc)
+    {
+        var container = htmlDoc.DocumentNode.SelectSingleNode("//div[contains(@class,'document-content')]");
+        var raw = container?.GetAttributeValue("data-list-abstracts", "");
+        if (string.IsNullOrEmpty(raw)) return;
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(HtmlEntity.DeEntitize(raw));
+            foreach (var abstractEntry in json.RootElement.EnumerateObject())
+            {
+                var levels = new Dictionary<int, HtmlListLevelSpec>();
+                if (abstractEntry.Value.TryGetProperty("levels", out var levelsEl)
+                    && levelsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var levelEl in levelsEl.EnumerateArray())
+                    {
+                        string Prop(string name) =>
+                            levelEl.TryGetProperty(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String
+                                ? v.GetString() ?? "" : "";
+                        if (!int.TryParse(Prop("ilvl"), out var ilvl) || ilvl is < 0 or > 8) continue;
+                        if (ParseLevelSpec(Prop, deEntitize: false) is { } spec) levels[ilvl] = spec;
+                    }
+                }
+                var mlt = abstractEntry.Value.TryGetProperty("mlt", out var mltEl)
+                    && mltEl.ValueKind == System.Text.Json.JsonValueKind.String ? mltEl.GetString() : null;
+                _sourceAbstractDefs[abstractEntry.Name] = (mlt, levels);
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            _sourceAbstractDefs.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Definicja poziomu z zestawu właściwości kontraktu (nazwy BEZ prefiksu data-): atrybuty
+    /// kontenera ul/ol albo wpis poziomu z data-list-abstracts. Null = brak jakiejkolwiek definicji.
+    /// </summary>
+    private static HtmlListLevelSpec? ParseLevelSpec(Func<string, string> attr, bool deEntitize)
+    {
+        {
+            var fmt = attr("num-fmt");
+            var lvlText = attr("lvl-text");
+            var startRaw = attr("start");
+            var bulletFont = attr("bullet-font");
+            var startOverrideRaw = attr("start-override");
+            var suffix = attr("suffix");
+            var isLegal = attr("is-legal") == "1";
+            var lvlRestartRaw = attr("lvl-restart");
+            var indLeft = attr("ind-left-tw");
+            var indHanging = attr("ind-hanging-tw");
+            var indFirstLine = attr("ind-first-line-tw");
+            var isLvlOverride = attr("lvl-override") == "1";
+            var markerColorRaw = attr("marker-color");
             var markerColor = Regex.IsMatch(markerColorRaw, "^([0-9A-Fa-f]{6}|auto)$") ? markerColorRaw : null;
-            var markerSizeRaw = node.GetAttributeValue("data-marker-size", "");
+            var markerSizeRaw = attr("marker-size");
             var markerSize = Regex.IsMatch(markerSizeRaw, @"^\d{1,4}$") ? markerSizeRaw : null;
             if (fmt.Length > 0 || lvlText.Length > 0 || startRaw.Length > 0
                 || startOverrideRaw.Length > 0 || suffix.Length > 0 || isLegal
@@ -2009,11 +2095,11 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
                 _ = int.TryParse(startRaw, out var start);
                 var startOverride = int.TryParse(startOverrideRaw, out var so) && so > 0 ? so : -1;
                 var lvlRestart = int.TryParse(lvlRestartRaw, out var lr) && lr >= 0 ? lr : -1;
-                specs[level] = new HtmlListLevelSpec(
+                return new HtmlListLevelSpec(
                     fmt.Length > 0 ? fmt : null,
-                    lvlText.Length > 0 ? HtmlEntity.DeEntitize(lvlText) : null,
+                    lvlText.Length > 0 ? (deEntitize ? HtmlEntity.DeEntitize(lvlText) : lvlText) : null,
                     start > 0 ? start : 1,
-                    bulletFont.Length > 0 ? HtmlEntity.DeEntitize(bulletFont) : null,
+                    bulletFont.Length > 0 ? (deEntitize ? HtmlEntity.DeEntitize(bulletFont) : bulletFont) : null,
                     startOverride,
                     suffix is "space" or "nothing" ? suffix : null,
                     isLegal,
@@ -2027,14 +2113,7 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
             }
         }
 
-        foreach (var child in node.ChildNodes)
-        {
-            if (child.Name.ToLower() != "li") continue;
-            var nested = child.SelectNodes("./ul|./ol");
-            if (nested == null) continue;
-            foreach (var nestedList in nested)
-                ScanListLevelSpecs(nestedList, ResolveListLevel(nestedList, level + 1), specs);
-        }
+        return null;
     }
 
     /// <summary>
@@ -2071,8 +2150,18 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
                 // z ręcznie edytowanego HTML.
                 if (Regex.IsMatch(token, "^[a-zA-Z][a-zA-Z0-9]*$"))
                 {
-                    fmt = new NumberFormatValues(token);
-                    return true;
+                    try
+                    {
+                        // Token musi być znany SDK — przypisanie nieznanego do w:numFmt rzuca
+                        // ArgumentOutOfRangeException (kładło eksport całego dokumentu).
+                        fmt = new NumberFormatValues(token);
+                        _ = new NumberingFormat { Val = fmt };
+                        return true;
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        // Poza enumem SDK — BuildAbstractLevel zapisze go jako surowy atrybut.
+                    }
                 }
                 fmt = NumberFormatValues.Decimal;
                 return false;
@@ -2169,7 +2258,9 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
     private int CreateAbstractNumbering(
         Dictionary<int, bool> levelFormats,
         Dictionary<int, string?>? pictureBulletLevels = null,
-        Dictionary<int, HtmlListLevelSpec>? levelSpecs = null)
+        Dictionary<int, HtmlListLevelSpec>? levelSpecs = null,
+        Dictionary<int, HtmlListLevelSpec>? sourceLevelSpecs = null,
+        string? multiLevelType = null)
     {
         var abstractNumId = _numberingId++;
 
@@ -2178,7 +2269,15 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
         // Dodaj wymagany identyfikator Nsid dla poprawnej obsługi numeracji w Word
         var nsidValue = Guid.NewGuid().ToString("N").Substring(0, 8).ToUpper();
         abstractNum.Append(new Nsid { Val = nsidValue });
-        abstractNum.Append(new MultiLevelType { Val = MultiLevelValues.HybridMultilevel });
+        abstractNum.Append(new MultiLevelType
+        {
+            Val = multiLevelType switch
+            {
+                "multilevel" => MultiLevelValues.Multilevel,
+                "singleLevel" => MultiLevelValues.SingleLevel,
+                _ => MultiLevelValues.HybridMultilevel,
+            }
+        });
 
         var exportedPicBulletLevels = new HashSet<int>();
         var specLevels = new HashSet<int>();
@@ -2196,6 +2295,22 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
             // abstrakt może dosłać definicje poziomów, których ten fragment nie używał
             // (UpgradeSharedAbstractLevels podmienia wtedy poziomy z drabinki domyślnej).
             if (spec != null || hasPicBulletMarker) specLevels.Add(lvl);
+            // Poziom nieobecny w treści: definicja ŹRÓDŁOWA zamiast drabinki domyślnej. Nie trafia do
+            // specLevels — kontener z jawnymi data-* (np. po edycji) nadal może ją podmienić.
+            if (spec == null && !hasPicBulletMarker && sourceLevelSpecs != null
+                && sourceLevelSpecs.TryGetValue(lvl, out var sourceSpec))
+            {
+                spec = sourceSpec;
+                if (sourceSpec.Fmt != null)
+                    isOrdered = sourceSpec.Fmt != "bullet" && sourceSpec.Fmt != "none";
+            }
+            // Lista źródłowa zdefiniowana na MNIEJ niż 9 poziomach (singleLevel Worda ma jeden):
+            // nie dorabiamy drabinki dla poziomów, których oryginał nie ma i treść nie używa.
+            else if (spec == null && !hasPicBulletMarker && sourceLevelSpecs is { Count: > 0 }
+                && !levelFormats.ContainsKey(lvl))
+            {
+                continue;
+            }
 
             abstractNum.Append(BuildAbstractLevel(
                 lvl, isOrdered, hasPicBulletMarker, picBulletUri, spec, exportedPicBulletLevels));
@@ -2217,10 +2332,14 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
     }
 
     /// <summary>Format poziomu (ordered/unordered) — domyślnie jak poziom najwyższy.</summary>
-    private static bool ResolveLevelOrdered(Dictionary<int, bool> levelFormats, int lvl) =>
-        levelFormats.TryGetValue(lvl, out var fmt)
-            ? fmt
-            : (levelFormats.TryGetValue(0, out var defaultFmt) && defaultFmt);
+    private static bool ResolveLevelOrdered(Dictionary<int, bool> levelFormats, int lvl)
+    {
+        if (levelFormats.TryGetValue(lvl, out var fmt)) return fmt;
+        if (levelFormats.TryGetValue(0, out var defaultFmt)) return defaultFmt;
+        // Fragment zaczynający się na GŁĘBSZYM poziomie (lista w komórce od ilvl=1): poziom 0 nie
+        // istnieje w treści — jako punktor dawał w etykiecie „%1.%2." pusty człon („.1." zamiast „1.1.").
+        return levelFormats.Count > 0 && levelFormats.OrderBy(kv => kv.Key).First().Value;
+    }
 
     /// <summary>
     /// Buduje definicję pojedynczego poziomu (w:lvl) w kolejności sekwencji CT_Lvl — używane
@@ -2273,6 +2392,20 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
                         new RunFonts { Hint = FontTypeHintValues.Default }
                     ));
                 }
+            }
+            else if (spec is { Fmt: not null } rawSp && Regex.IsMatch(rawSp.Fmt, "^[a-zA-Z][a-zA-Z0-9]*$"))
+            {
+                // w:numFmt spoza enumu SDK (generator klienta / nowsze formaty Worda): wraca do pliku
+                // 1:1 jako surowy atrybut — tak jak stał w oryginale; bez degradacji do decimal.
+                var rawNumFmt = new NumberingFormat();
+                rawNumFmt.SetAttribute(new OpenXmlAttribute("w", "val",
+                    "http://schemas.openxmlformats.org/wordprocessingml/2006/main", rawSp.Fmt));
+                levelDef.Append(rawNumFmt);
+                levelDef.Append(new LevelText
+                {
+                    Val = !string.IsNullOrEmpty(rawSp.LvlText) ? rawSp.LvlText : $"%{lvl + 1}."
+                });
+                levelDef.Append(new NumberingSymbolRunProperties(new RunFonts { Hint = FontTypeHintValues.Default }));
             }
             else if (isOrdered)
             {
@@ -4387,7 +4520,10 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
             {
                 // Wrapper segmentu linii tabulatorowej (reader, spis treści) — przezroczysty:
                 // dzieci są treścią akapitu (hyperlink/markery pól muszą wrócić na ten poziom).
-                if (child.HasClass("docx-tab-text"))
+                // Span formatujący z edytora (font/rozmiar) owinięty WOKÓŁ pola wyboru — też
+                // przezroczysty, inaczej CreateRunsFromNode spłaszczyłby formant do gołego glifu.
+                if (child.HasClass("docx-tab-text")
+                    || child.SelectSingleNode(".//span[@data-sdt-checkbox='1']") != null)
                 {
                     AppendInlineChildren(paragraph, child.ChildNodes, MergeRunProps(baseRunProps, child));
                     continue;
@@ -6154,10 +6290,68 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
     }
 
     /// <summary>
+    /// Formant „pole wyboru" (span.sdt-checkbox, kontrakt readera: data-sdt-checkbox /
+    /// data-checked). Definicja stanów (w14:checkedState/uncheckedState) wraca z data-sdt-props;
+    /// pole wstawione w edytorze (bez data-sdt-props) dostaje domyślną definicję Worda
+    /// (☒ 2612 / ☐ 2610, MS Gothic). Stan z GUI → w14:checked, a run treści jest budowany
+    /// OD NOWA z definicji stanu (kod + font) — glif w HTML jest już zmapowany na Unicode
+    /// i dla stanów w Wingdings nie nadaje się do zapisu 1:1.
+    /// </summary>
+    private SdtRun BuildSdtCheckboxRunFromHtml(HtmlNode node, RunProperties? inheritedProps)
+    {
+        var isChecked = node.GetAttributeValue("data-checked", "0") == "1";
+
+        var props = BuildSdtProperties(node);
+        var checkBox = props.GetFirstChild<W14.SdtContentCheckBox>();
+        if (checkBox == null)
+        {
+            checkBox = new W14.SdtContentCheckBox();
+            props.Append(checkBox);
+        }
+
+        var checkedState = checkBox.GetFirstChild<W14.CheckedState>();
+        var uncheckedState = checkBox.GetFirstChild<W14.UncheckedState>();
+        checkBox.RemoveAllChildren();
+        checkBox.Append(new W14.Checked { Val = isChecked ? W14.OnOffValues.One : W14.OnOffValues.Zero });
+        checkBox.Append(checkedState ?? new W14.CheckedState { Val = "2612", Font = "MS Gothic" });
+        checkBox.Append(uncheckedState ?? new W14.UncheckedState { Val = "2610", Font = "MS Gothic" });
+
+        var stateHex = isChecked
+            ? checkBox.GetFirstChild<W14.CheckedState>()?.Val?.Value
+            : checkBox.GetFirstChild<W14.UncheckedState>()?.Val?.Value;
+        var stateFont = isChecked
+            ? checkBox.GetFirstChild<W14.CheckedState>()?.Font?.Value
+            : checkBox.GetFirstChild<W14.UncheckedState>()?.Font?.Value;
+        if (!int.TryParse(stateHex, System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture, out var code)
+            || code <= 0x20 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF))
+            code = isChecked ? 0x2612 : 0x2610;
+
+        // Rozmiar/kolor glifu z inline stylu spana (reader) + kontekstu akapitu; font ze stanu.
+        var runProps = CreateRunsFromNode(node, inheritedProps).FirstOrDefault()?.RunProperties?.CloneNode(true) as RunProperties
+            ?? inheritedProps?.CloneNode(true) as RunProperties
+            ?? new RunProperties();
+        if (!string.IsNullOrEmpty(stateFont))
+            runProps.RunFonts = new RunFonts { Ascii = stateFont, HighAnsi = stateFont, EastAsia = stateFont, ComplexScript = stateFont };
+
+        var run = new Run();
+        if (runProps.HasChildren) run.Append(runProps);
+        run.Append(new Text(char.ConvertFromUtf32(code)));
+
+        var sdt = new SdtRun();
+        sdt.Append(props);
+        sdt.Append(new SdtContentRun(run));
+        return sdt;
+    }
+
+    /// <summary>
     /// Buduje SdtRun z &lt;span class="sdt-inline"&gt; ze znacznikami data-sdt-*.
     /// </summary>
     private SdtRun? BuildSdtRunFromHtml(HtmlNode node, RunProperties? inheritedProps)
     {
+        if (node.GetAttributeValue("data-sdt-checkbox", "") == "1")
+            return BuildSdtCheckboxRunFromHtml(node, inheritedProps);
+
         var sdt = new SdtRun();
         sdt.Append(BuildSdtProperties(node));
 

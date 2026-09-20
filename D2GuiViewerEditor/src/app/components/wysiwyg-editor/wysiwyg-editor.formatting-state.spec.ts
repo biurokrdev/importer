@@ -105,6 +105,23 @@ describe('WysiwygEditorComponent — stan wyrównania i list dla toolbara', () =
     expect(f.numberedList).toBe(false);
   });
 
+  it('karetka w liście pól wyboru → checkboxList (a NIE bulletList); zwykła lista DOCX → bulletList', () => {
+    const lvl = String.fromCharCode(0xf0a8);
+    const host = mount(
+      `<ul data-num-id="1" data-num-fmt="bullet" data-lvl-text="${lvl}" data-bullet-font="Wingdings"><li id="x">pole</li></ul>` +
+      '<ul data-num-id="2" data-num-fmt="bullet" data-lvl-text="•"><li id="y">kropka</li></ul>');
+
+    caretIn(host.querySelector('#x')!.firstChild!, 1);
+    let f = formatting();
+    expect(f.checkboxList).toBe(true);
+    expect(f.bulletList).toBe(false);
+
+    caretIn(host.querySelector('#y')!.firstChild!, 1);
+    f = formatting();
+    expect(f.checkboxList).toBe(false);
+    expect(f.bulletList).toBe(true);
+  });
+
   describe('EditorToolbarComponent — podświetlenie przycisków', () => {
     function toolbarWith(state: Partial<EditorState> | null): EditorToolbarComponent {
       const tf = TestBed.createComponent(EditorToolbarComponent);
