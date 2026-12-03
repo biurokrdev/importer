@@ -66,6 +66,32 @@ public class GeneratedPackageValidityTests
     [Test]
     public void Convert_RichDocument_IsSchemaValid() => AssertSchemaValid(ConvertRich());
 
+    /// <summary>
+    /// Kondycja dokumentu na pliku z edytora: 309× „unexpected child element rFonts" w w:rPr —
+    /// writer dopisywał rFonts PO b/sz (kolejność parsowania CSS), a schemat wymaga go zaraz po rStyle.
+    /// Każda kombinacja właściwości znaku ma dać rPr w porządku schematu, także w nagłówku i przypisie.
+    /// </summary>
+    [Test]
+    public void Convert_RunPropertiesInAnyCssOrder_AreSchemaOrdered()
+    {
+        const string span =
+            "<span style=\"font-weight:bold;font-style:italic;text-decoration:underline line-through;font-size:14pt;" +
+            "font-family:Arial;color:#ff0000;background-color:#ffff00;letter-spacing:1pt;vertical-align:super;\">x</span>";
+        const string html = "<p>" + span + " <span style=\"font-size:9pt;font-family:'Times New Roman',serif;font-weight:bold;\">y</span></p>";
+
+        var bytes = _writer.Convert(html,
+            header: new HeaderFooterContent { Html = "<p>" + span + "</p>" },
+            footnotes: [new DomainFootnote { Id = "fn-1", Html = "<p>" + span + "</p>" }]);
+
+        AssertSchemaValid(bytes);
+
+        using var doc = WordprocessingDocument.Open(new MemoryStream(bytes), false);
+        var rPr = doc.MainDocumentPart!.Document.Body!.Descendants<RunProperties>().First(p => p.RunFonts != null);
+        rPr.ChildElements.First().Should().BeOfType<RunFonts>("rFonts musi być pierwszym dzieckiem rPr bez rStyle");
+        rPr.Elements<Bold>().Should().NotBeEmpty();
+        rPr.Elements<FontSize>().Single().Val!.Value.Should().Be("28");
+    }
+
     [Test]
     public void Convert_WritesStandardCorePropertiesPart_NotOpcPsmdcp()
     {

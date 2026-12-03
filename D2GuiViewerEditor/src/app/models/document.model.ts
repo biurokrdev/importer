@@ -263,6 +263,11 @@ export interface TextFormatting {
   numberedList?: boolean;
   /** Karetka w liście pól wyboru (punktor ☐/☑) — wtedy bulletList/numberedList = false. */
   checkboxList?: boolean;
+  /**
+   * Stan pola, na którym zadziała „Zaznacz / Odznacz pole”: punkt listy kontrolnej pod karetką albo pierwszy
+   * formant pola wyboru w bieżącym akapicie. null = pod karetką nie ma żadnego pola (pozycja menu wyszarzona).
+   */
+  checkboxState?: 'checked' | 'unchecked' | null;
 }
 
 /** Styl paragrafu */
@@ -315,6 +320,6 @@ export type EditorCommand =
   | 'selectAll'
   | 'removeFormat'
   | 'toggleFormattingMarks'
-  | 'toggleCheckboxBullet' | 'checkboxList' | 'insertCheckboxControl'
+  | 'toggleCheckboxBullet' | 'checkboxList' | 'insertCheckboxControl' | 'applyCheckboxMark'
   | 'heading1' | 'heading2' | 'heading3' | 'heading4' | 'heading5' | 'heading6'
   | 'paragraph';

@@ -3,7 +3,7 @@ using D2ViewerEditor.Api.Security;
 using D2ViewerEditor.Application;
 using D2ViewerEditor.Application.Common.Security;
 using D2ViewerEditor.Infrastructure;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using System.Reflection;
 
 var builder = WebApplication.CreateBuilder(args);

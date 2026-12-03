@@ -19,7 +19,10 @@ public sealed class SafeOoxmlXmlLoader
         _options = options.Value;
     }
 
-    public XDocument Load(string xml)
+    public XDocument Load(string xml) => Load(xml, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo);
+
+    /// <summary>Ten sam bezpieczny czytnik z jawnymi opcjami (np. bez zachowania whitespace — do porównań i formatowania wycinków).</summary>
+    public XDocument Load(string xml, LoadOptions options)
     {
         var settings = new XmlReaderSettings
         {
@@ -32,6 +35,6 @@ public sealed class SafeOoxmlXmlLoader
         using var textReader = new StringReader(xml);
         using var xmlReader = XmlReader.Create(textReader, settings);
 
-        return XDocument.Load(xmlReader, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo);
+        return XDocument.Load(xmlReader, options);
     }
 }

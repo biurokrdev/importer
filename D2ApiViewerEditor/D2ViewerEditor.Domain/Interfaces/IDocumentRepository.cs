@@ -1,4 +1,5 @@
 using D2ViewerEditor.Domain.Entities;
+using D2ViewerEditor.Domain.Models;
 
 namespace D2ViewerEditor.Domain.Interfaces;
 
@@ -18,9 +19,10 @@ public interface IDocumentRepository
     Task<Document?> GetByIdWithVersionsAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Pobiera wszystkie dokumenty (z paginacją)
+    /// Lista WSZYSTKICH nieusuniętych dokumentów (najnowsze pierwsze) jako lekkie wiersze gridu —
+    /// bez limitu liczności, bez metadanych i bez kolekcji wersji (projekcja SQL).
     /// </summary>
-    Task<IReadOnlyList<Document>> GetAllAsync(int skip = 0, int take = 50, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<DocumentListEntry>> ListAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Dodaje nowy dokument

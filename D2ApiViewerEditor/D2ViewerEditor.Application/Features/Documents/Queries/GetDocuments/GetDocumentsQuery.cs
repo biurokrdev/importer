@@ -3,10 +3,11 @@ using MediatR;
 
 namespace D2ViewerEditor.Application.Features.Documents.Queries.GetDocuments;
 
-public record GetDocumentsQuery(
-    int Skip = 0,
-    int Take = 200
-) : IRequest<Result<List<DocumentListItemDto>>>;
+/// <summary>
+/// Lista WSZYSTKICH dokumentów dla panelu administratora (bez limitu, bez paginacji po stronie serwera —
+/// grid stronicuje lokalnie). Wiersz niesie tylko kolumny gridu; szczegóły (wersje) doładowuje się osobno.
+/// </summary>
+public record GetDocumentsQuery : IRequest<Result<List<DocumentListItemDto>>>;
 
 public record DocumentListItemDto(
     Guid MasterId,

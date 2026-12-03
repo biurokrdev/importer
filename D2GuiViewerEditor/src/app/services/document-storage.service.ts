@@ -300,15 +300,12 @@ export class DocumentStorageService {
   }
 
   /**
-   * Lista zadań wysyłki (panel admina / monitoring).
+   * Lista zadań wysyłki (panel admina / monitoring). Backend zwraca KOMPLET pasujących zadań
+   * (bez limitu liczności) — stronicowanie odbywa się w gridzie.
    * @param status - Konkretny status; pominięty/`null` = WSZYSTKIE statusy (backend domyślnie zwraca wszystkie).
-   * @param skip - Offset paginacji
-   * @param take - Rozmiar strony
    */
-  getDeliveries(status: DeliveryStatus | null = null, skip = 0, take = 100): Observable<DeliveryListItem[]> {
-    let params = new HttpParams()
-      .set('skip', skip)
-      .set('take', take);
+  getDeliveries(status: DeliveryStatus | null = null): Observable<DeliveryListItem[]> {
+    let params = new HttpParams();
     if (status) {
       params = params.set('status', status);
     }

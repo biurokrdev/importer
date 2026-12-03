@@ -1,4 +1,5 @@
 ﻿using System.Text.RegularExpressions;
+using System.IO.Compression;
 using System.Xml.Linq;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.ExtendedProperties;
@@ -173,6 +174,10 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
     private int _openFieldMarkerCount;
     // Unikalne w:id zakładek odtwarzanych z markerów docx-bookmark (cele PAGEREF/TOC).
     private int _nextBookmarkId = 1;
+    // Oryginalne identyfikatory stylów nagłówków (data-style-id na h1–h6, np. „Nagwek1" z polskiego Worda)
+    // → poziom. Przy regeneracji pakietu generowany styl HeadingN dostaje ten identyfikator, żeby
+    // w:pStyle wskazywał istniejący styl; przy pass-through styles.xml oryginału już go ma.
+    private readonly Dictionary<string, int> _headingStyleAliases = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Konwertuje HTML na plik DOCX
@@ -220,6 +225,7 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
             _docDefaultDocGrid = null;
             _openFieldMarkerCount = 0;
             _nextBookmarkId = 1;
+            _headingStyleAliases.Clear();
 
             var body = new Body();
             _mainPart.Document.Body = body;
@@ -291,10 +297,752 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
             // inaczej po zapisie Word przeszedłby na max i odstępy między akapitami by zmalały.
             ApplyParagraphSpacingCompat(document);
 
+            // Bez compatibilityMode=15 Word otwiera plik w Trybie zgodności (Word 2007–2010): inne
+            // łamanie wierszy i odstępy niż w oryginale, inny PDF (porównanie v1↔v2, 2026-09-27).
+            EnsureCompatibilityMode(document);
+
+            // Nagłówki z oryginalnym identyfikatorem stylu (data-style-id) — generowany styl HeadingN
+            // dostaje ten identyfikator, żeby w:pStyle nie wskazywał stylu nieistniejącego w pakiecie.
+            ApplyHeadingStyleAliases(document);
+
+            // Siatka bezpieczeństwa schematu: właściwości runów są składane przez Append w kolejności
+            // parsowania CSS (b → sz → rFonts → color…), a CT_RPr wymaga rFonts zaraz po rStyle.
+            // OpenXmlValidator zgłaszał 300+ „unexpected child element rFonts" na plikach z edytora.
+            NormalizeRunPropertiesOrder(document);
+
             document.Save();
         }
 
-        return memoryStream.ToArray();
+        return NormalizePackageLayout(memoryStream.ToArray());
+    }
+
+    // ── Zgodność pakietu z tym, co zapisuje Word (porównanie v1↔v2, 2026-09-27) ────────────────
+
+    /// <summary>Kolejność dzieci CT_Settings (ECMA-376) — wstawianie elementu we właściwe miejsce.</summary>
+    private static readonly string[] SettingsElementOrder =
+    [
+        "writeProtection", "view", "zoom", "removePersonalInformation", "removeDateAndTime", "doNotDisplayPageBoundaries",
+        "displayBackgroundShape", "printPostScriptOverText", "printFractionalCharacterWidth", "printFormsData", "embedTrueTypeFonts",
+        "embedSystemFonts", "saveSubsetFonts", "saveFormsData", "mirrorMargins", "alignBordersAndEdges", "bordersDoNotSurroundHeader",
+        "bordersDoNotSurroundFooter", "gutterAtTop", "hideSpellingErrors", "hideGrammaticalErrors", "activeWritingStyle", "proofState",
+        "formsDesign", "attachedTemplate", "linkStyles", "stylePaneFormatFilter", "stylePaneSortMethod", "documentType", "mailMerge",
+        "revisionView", "trackRevisions", "doNotTrackMoves", "doNotTrackFormatting", "documentProtection", "autoFormatOverride",
+        "styleLockTheme", "styleLockQFSet", "defaultTabStop", "autoHyphenation", "consecutiveHyphenLimit", "hyphenationZone",
+        "doNotHyphenateCaps", "showEnvelope", "summaryLength", "clickAndTypeStyle", "defaultTableStyle", "evenAndOddHeaders",
+        "bookFoldRevPrinting", "bookFoldPrinting", "bookFoldPrintingSheets", "drawingGridHorizontalSpacing", "drawingGridVerticalSpacing",
+        "displayHorizontalDrawingGridEvery", "displayVerticalDrawingGridEvery", "doNotUseMarginsForDrawingGridOrigin",
+        "drawingGridHorizontalOrigin", "drawingGridVerticalOrigin", "doNotShadeFormData", "noPunctuationKerning", "characterSpacingControl",
+        "printTwoOnOne", "strictFirstAndLastChars", "noLineBreaksAfter", "noLineBreaksBefore", "savePreviewPicture",
+        "doNotValidateAgainstSchema", "saveInvalidXml", "ignoreMixedContent", "alwaysShowPlaceholderText", "doNotDemarcateInvalidXml",
+        "saveXmlDataOnly", "useXSLTWhenSaving", "saveThroughXslt", "showXMLTags", "alwaysMergeEmptyNamespace", "updateFields",
+        "hdrShapeDefaults", "footnotePr", "endnotePr", "compat", "docVars", "rsids", "mathPr", "attachedSchema", "themeFontLang",
+        "clrSchemeMapping", "doNotIncludeSubdocsInStats", "doNotAutoCompressPictures", "forceUpgrade", "captions", "readModeInkLockDown",
+        "smartTagType", "schemaLibrary", "shapeDefaults", "doNotEmbedSmartTags", "decimalSymbol", "listSeparator"
+    ];
+
+    /// <summary>Kolejność dzieci CT_SectPr.</summary>
+    private static readonly string[] SectPrElementOrder =
+    [
+        "headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar", "paperSrc", "pgBorders",
+        "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter",
+        "docGrid", "printerSettings", "sectPrChange"
+    ];
+
+    private const string RelationshipNamespace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+    /// <summary>Wstawia element zgodnie z tabelą kolejności (nieznane elementy lądują na końcu, w kolejności wstawiania).</summary>
+    private static void InsertInSchemaOrder(OpenXmlElement parent, OpenXmlElement element, string[] order)
+    {
+        static int Rank(OpenXmlElement e, string[] o)
+        {
+            var i = Array.IndexOf(o, e.LocalName);
+            return i < 0 ? o.Length : i;
+        }
+
+        var rank = Rank(element, order);
+        var before = parent.ChildElements.FirstOrDefault(c => Rank(c, order) > rank);
+        if (before != null) parent.InsertBefore(element, before);
+        else parent.AppendChild(element);
+    }
+
+    /// <summary>
+    /// compatibilityMode=15 (Word 2013+) i defaultTabStop dla pakietu generowanego od zera. Bez w:compat
+    /// Word traktuje plik jak Word 2007 („Tryb zgodności” na pasku tytułu) i inaczej układa tekst.
+    /// Przy pass-through settings.xml oryginału i tak zastępuje ten element.
+    /// </summary>
+    private static void EnsureCompatibilityMode(WordprocessingDocument document)
+    {
+        var mainPart = document.MainDocumentPart;
+        if (mainPart == null) return;
+        var settingsPart = mainPart.DocumentSettingsPart ?? mainPart.AddNewPart<DocumentSettingsPart>();
+        settingsPart.Settings ??= new Settings();
+        var settings = settingsPart.Settings;
+
+        if (settings.GetFirstChild<DefaultTabStop>() == null)
+            InsertInSchemaOrder(settings, new DefaultTabStop { Val = 708 }, SettingsElementOrder);
+
+        var compat = settings.GetFirstChild<Compatibility>();
+        if (compat == null)
+        {
+            compat = new Compatibility();
+            InsertInSchemaOrder(settings, compat, SettingsElementOrder);
+        }
+        if (!compat.Elements<CompatibilitySetting>().Any(c => c.Name?.Value == CompatSettingNameValues.CompatibilityMode))
+        {
+            compat.AppendChild(new CompatibilitySetting
+            {
+                Name = CompatSettingNameValues.CompatibilityMode,
+                Uri = "http://schemas.microsoft.com/office/word",
+                Val = "15"
+            });
+        }
+        settings.Save();
+    }
+
+    /// <summary>
+    /// Regeneracja pakietu: nagłówki niosące oryginalny identyfikator stylu (np. „Nagwek1”) wskazywałyby styl,
+    /// którego nie ma w generowanym styles.xml → Word użyłby Normalnego. Gdy literalny HeadingN nie jest
+    /// używany, generowany styl dostaje oryginalny identyfikator; inaczej dopisywany jest klon pod tym id.
+    /// </summary>
+    private void ApplyHeadingStyleAliases(WordprocessingDocument document)
+    {
+        if (_headingStyleAliases.Count == 0) return;
+        var styles = document.MainDocumentPart?.StyleDefinitionsPart?.Styles;
+        var body = document.MainDocumentPart?.Document?.Body;
+        if (styles == null || body == null) return;
+
+        var usedIds = new HashSet<string>(body.Descendants<ParagraphStyleId>().Select(p => p.Val?.Value ?? string.Empty), StringComparer.Ordinal);
+
+        foreach (var (aliasId, level) in _headingStyleAliases)
+        {
+            if (styles.Elements<Style>().Any(s => s.StyleId?.Value == aliasId)) continue;
+            var generatedId = $"Heading{level}";
+            var generated = styles.Elements<Style>().FirstOrDefault(s => s.StyleId?.Value == generatedId);
+            if (generated == null) continue;
+
+            if (!usedIds.Contains(generatedId))
+            {
+                generated.StyleId = aliasId;
+            }
+            else
+            {
+                var clone = (Style)generated.CloneNode(true);
+                clone.StyleId = aliasId;
+                if (clone.StyleName != null) clone.StyleName.Val = aliasId;
+                styles.AppendChild(clone);
+            }
+        }
+        styles.Save();
+    }
+
+    /// <summary>
+    /// settings.xml oryginału w całości (compat/compatibilityMode, defaultTabStop, characterSpacingControl,
+    /// themeFontLang, clrSchemeMapping, zoom…) jako podstawa; na nią nakładane są elementy, które generuje
+    /// edytor (format numeracji przypisów, evenAndOddHeaders, flaga ADR-0107). Elementy z relacjami
+    /// (attachedTemplate, źródła korespondencji seryjnej) są usuwane — ich części nie ma w nowym pakiecie.
+    /// </summary>
+    private static void PreserveSettings(MainDocumentPart origMain, MainDocumentPart targetMain)
+    {
+        var origSettings = origMain.DocumentSettingsPart?.Settings;
+        if (origSettings == null) return;
+
+        var targetPart = targetMain.DocumentSettingsPart ?? targetMain.AddNewPart<DocumentSettingsPart>();
+        var generated = targetPart.Settings;
+        var merged = (Settings)origSettings.CloneNode(true);
+
+        foreach (var child in merged.ChildElements.ToList())
+        {
+            var hasRelationship = new[] { child }.Concat(child.Descendants())
+                .Any(e => e.GetAttributes().Any(a => a.NamespaceUri == RelationshipNamespace));
+            if (hasRelationship) merged.RemoveChild(child);
+        }
+
+        // Odwołania do przypisów-separatorów wskazują w:id w częściach ORYGINAŁU (patrz PreserveNoteProperties);
+        // footnotePr/endnotePr, które po ich zdjęciu nic nie niosą, znikają (pusty element = szum bez treści).
+        foreach (var pr in merged.Elements<FootnoteDocumentWideProperties>().ToList())
+        {
+            pr.RemoveAllChildren<FootnoteSpecialReference>();
+            if (!pr.HasChildren) merged.RemoveChild(pr);
+        }
+        foreach (var pr in merged.Elements<EndnoteDocumentWideProperties>().ToList())
+        {
+            pr.RemoveAllChildren<EndnoteSpecialReference>();
+            if (!pr.HasChildren) merged.RemoveChild(pr);
+        }
+
+        if (generated != null)
+        {
+            // Elementy, o których decyduje edytor: format przypisów pokazywany w GUI, parzyste nagłówki.
+            foreach (var type in new[] { typeof(FootnoteDocumentWideProperties), typeof(EndnoteDocumentWideProperties) })
+            {
+                var owned = generated.ChildElements.FirstOrDefault(c => c.GetType() == type);
+                if (owned == null) continue;
+                foreach (var existing in merged.ChildElements.Where(c => c.GetType() == type).ToList()) merged.RemoveChild(existing);
+                InsertInSchemaOrder(merged, owned.CloneNode(true), SettingsElementOrder);
+            }
+
+            var generatedEvenOdd = generated.GetFirstChild<EvenAndOddHeaders>();
+            var mergedEvenOdd = merged.GetFirstChild<EvenAndOddHeaders>();
+            if (generatedEvenOdd != null && mergedEvenOdd == null)
+                InsertInSchemaOrder(merged, generatedEvenOdd.CloneNode(true), SettingsElementOrder);
+            else if (generatedEvenOdd == null && mergedEvenOdd != null)
+                merged.RemoveChild(mergedEvenOdd);
+
+            // Flagi zgodności generowane przez writer (ADR-0107) dopełniają compat oryginału — nigdy go nie zastępują.
+            if (generated.GetFirstChild<Compatibility>() is { } generatedCompat)
+            {
+                var mergedCompat = merged.GetFirstChild<Compatibility>();
+                if (mergedCompat == null)
+                {
+                    mergedCompat = new Compatibility();
+                    InsertInSchemaOrder(merged, mergedCompat, SettingsElementOrder);
+                }
+                foreach (var flag in generatedCompat.ChildElements)
+                {
+                    if (flag is CompatibilitySetting setting)
+                    {
+                        if (!mergedCompat.Elements<CompatibilitySetting>().Any(c => c.Name?.Value == setting.Name?.Value))
+                            mergedCompat.AppendChild(setting.CloneNode(true));
+                    }
+                    else if (mergedCompat.ChildElements.All(c => c.GetType() != flag.GetType()))
+                    {
+                        mergedCompat.PrependChild(flag.CloneNode(true));
+                    }
+                }
+            }
+        }
+
+        targetPart.Settings = merged;
+        merged.Save();
+    }
+
+    /// <summary>
+    /// numbering.xml oryginału zostaje w całości (definicje list, do których odwołują się STYLE w zachowanym
+    /// styles.xml — np. „Lista numerowana” → numId 2), a definicje wygenerowane dla list z edytora są dopisywane
+    /// pod NOWYMI identyfikatorami (abstractNum/num/numPicBullet); odwołania w:numId w treści są przepisywane.
+    /// Bez tego regenerowany numbering.xml nadawał identyfikatory od 1 i styl listy numerowanej trafiał w definicję punktowaną.
+    /// </summary>
+    private static void PreserveNumbering(MainDocumentPart origMain, MainDocumentPart targetMain)
+    {
+        var origPart = origMain.NumberingDefinitionsPart;
+        if (origPart?.Numbering == null) return;
+
+        var targetPart = targetMain.NumberingDefinitionsPart;
+        var generated = targetPart?.Numbering;
+        targetPart ??= targetMain.AddNewPart<NumberingDefinitionsPart>();
+
+        var merged = (Numbering)origPart.Numbering.CloneNode(true);
+        RebindNumberingRelationships(merged, origPart, targetPart);
+
+        if (generated != null)
+        {
+            var maxPic = merged.Elements<NumberingPictureBullet>().Select(p => (int)(p.NumberingPictureBulletId?.Value ?? 0)).DefaultIfEmpty(-1).Max();
+            var maxAbstract = merged.Elements<AbstractNum>().Select(a => (int)(a.AbstractNumberId?.Value ?? 0)).DefaultIfEmpty(-1).Max();
+            var maxNum = merged.Elements<NumberingInstance>().Select(n => (int)(n.NumberID?.Value ?? 0)).DefaultIfEmpty(0).Max();
+            var picMap = new Dictionary<int, int>();
+            var abstractMap = new Dictionary<int, int>();
+            var numMap = new Dictionary<int, int>();
+
+            foreach (var pic in generated.Elements<NumberingPictureBullet>())
+            {
+                var clone = (NumberingPictureBullet)pic.CloneNode(true);
+                var oldId = (int)(pic.NumberingPictureBulletId?.Value ?? 0);
+                picMap[oldId] = ++maxPic;
+                clone.NumberingPictureBulletId = maxPic;
+                var lastPic = merged.Elements<NumberingPictureBullet>().LastOrDefault();
+                if (lastPic != null) merged.InsertAfter(clone, lastPic);
+                else if (merged.FirstChild != null) merged.InsertBefore(clone, merged.FirstChild);
+                else merged.AppendChild(clone);
+            }
+
+            foreach (var abstractNum in generated.Elements<AbstractNum>())
+            {
+                var clone = (AbstractNum)abstractNum.CloneNode(true);
+                var oldId = (int)(abstractNum.AbstractNumberId?.Value ?? 0);
+                abstractMap[oldId] = ++maxAbstract;
+                clone.AbstractNumberId = maxAbstract;
+                foreach (var picRef in clone.Descendants<LevelPictureBulletId>())
+                    if (picRef.Val != null && picMap.TryGetValue((int)picRef.Val.Value, out var newPic)) picRef.Val = newPic;
+                var firstNum = merged.Elements<NumberingInstance>().FirstOrDefault();
+                if (firstNum != null) merged.InsertBefore(clone, firstNum);
+                else merged.AppendChild(clone);
+            }
+
+            foreach (var num in generated.Elements<NumberingInstance>())
+            {
+                var clone = (NumberingInstance)num.CloneNode(true);
+                var oldId = (int)(num.NumberID?.Value ?? 0);
+                numMap[oldId] = ++maxNum;
+                clone.NumberID = maxNum;
+                if (clone.AbstractNumId?.Val != null && abstractMap.TryGetValue((int)clone.AbstractNumId.Val.Value, out var newAbstract))
+                    clone.AbstractNumId.Val = newAbstract;
+                foreach (var picRef in clone.Descendants<LevelPictureBulletId>())
+                    if (picRef.Val != null && picMap.TryGetValue((int)picRef.Val.Value, out var newPic)) picRef.Val = newPic;
+                merged.AppendChild(clone);
+            }
+
+            foreach (var root in ContentRoots(targetMain))
+            {
+                foreach (var numberingId in root.Descendants<NumberingId>())
+                {
+                    if (numberingId.Val != null && numMap.TryGetValue((int)numberingId.Val.Value, out var newId))
+                        numberingId.Val = newId;
+                }
+            }
+        }
+
+        targetPart.Numbering = merged;
+        merged.Save();
+    }
+
+    /// <summary>Części obrazów punktatorów graficznych oryginalnego numbering.xml przenoszone do nowej części (nowe r:id).</summary>
+    private static void RebindNumberingRelationships(Numbering merged, NumberingDefinitionsPart source, NumberingDefinitionsPart target)
+    {
+        foreach (var element in merged.Descendants().ToList())
+        {
+            foreach (var attribute in element.GetAttributes().Where(a => a.NamespaceUri == RelationshipNamespace).ToList())
+            {
+                var rebound = false;
+                try
+                {
+                    if (!string.IsNullOrEmpty(attribute.Value) && source.GetPartById(attribute.Value) is ImagePart image)
+                    {
+                        var copy = target.AddImagePart(image.ContentType);
+                        using (var stream = image.GetStream(FileMode.Open, FileAccess.Read)) copy.FeedData(stream);
+                        element.SetAttribute(new OpenXmlAttribute(attribute.Prefix, attribute.LocalName, attribute.NamespaceUri, target.GetIdOfPart(copy)));
+                        rebound = true;
+                    }
+                }
+                catch
+                {
+                    // brak części → element z wiszącą relacją usuwamy poniżej
+                }
+
+                if (!rebound)
+                {
+                    var top = element;
+                    while (top.Parent != null && top.Parent != merged) top = top.Parent;
+                    top.Remove();
+                    break;
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<OpenXmlPartRootElement> ContentRoots(MainDocumentPart mainPart)
+    {
+        if (mainPart.Document != null) yield return mainPart.Document;
+        foreach (var h in mainPart.HeaderParts) if (h.Header != null) yield return h.Header;
+        foreach (var f in mainPart.FooterParts) if (f.Footer != null) yield return f.Footer;
+        if (mainPart.FootnotesPart?.Footnotes != null) yield return mainPart.FootnotesPart.Footnotes;
+        if (mainPart.EndnotesPart?.Endnotes != null) yield return mainPart.EndnotesPart.Endnotes;
+    }
+
+    /// <summary>webSettings.xml oryginału (ustawienia widoku WWW) — kopiowany, gdy nie niesie relacji (ramki).</summary>
+    private static void PreserveWebSettings(MainDocumentPart origMain, MainDocumentPart targetMain)
+    {
+        var origPart = origMain.WebSettingsPart;
+        if (origPart == null || origPart.Parts.Any() || origPart.ExternalRelationships.Any() || targetMain.WebSettingsPart != null) return;
+        var part = targetMain.AddNewPart<WebSettingsPart>();
+        using var stream = origPart.GetStream(FileMode.Open, FileAccess.Read);
+        part.FeedData(stream);
+    }
+
+    /// <summary>docProps/app.xml oryginału (szablon, statystyki, wersja) zamiast pliku z samą nazwą aplikacji.</summary>
+    private static void PreserveAppProperties(WordprocessingDocument original, WordprocessingDocument target)
+    {
+        var origPart = original.ExtendedFilePropertiesPart;
+        if (origPart == null) return;
+        var part = target.ExtendedFilePropertiesPart ?? target.AddExtendedFilePropertiesPart();
+        using (var stream = origPart.GetStream(FileMode.Open, FileAccess.Read)) part.FeedData(stream);
+        if (part.Properties != null)
+        {
+            part.Properties.Application = new DocumentFormat.OpenXml.ExtendedProperties.Application("Doc2 D2Tools");
+            part.Properties.Save();
+        }
+    }
+
+    /// <summary>
+    /// Właściwości sekcji, których model edytora nie niesie: odległości nagłówka/stopki (gdy pakiet nie ma
+    /// nagłówków — inaczej decyduje zmierzone pasmo), margines na oprawę, w:cols bez podziału na kolumny,
+    /// numeracja stron/wierszy, obramowania strony, wyrównanie pionowe. Tylko elementy nieobecne w celu.
+    /// </summary>
+    /// <summary>
+    /// Czy odległość pasma zapisana przez writer jest dokładnie tym, co wychodzi z NIEZMIENIONEGO oryginału:
+    /// reader liczy wysokość pasma = margines − odległość (przycięte do 0,8–8 cm), writer odległość = margines − pasmo
+    /// (przycięte do 0–720). Ten sam margines i ta sama wartość ⇒ użytkownik nie ruszał pasma, więc wraca odległość oryginału.
+    /// </summary>
+    private static bool BandUnchanged(Int32Value? origMargin, UInt32Value? origDistance, Int32Value? targetMargin, UInt32Value? targetDistance)
+    {
+        if (origMargin?.HasValue != true || origDistance?.HasValue != true || targetMargin?.HasValue != true || targetDistance?.HasValue != true)
+            return false;
+        if (origMargin.Value != targetMargin.Value)
+            return false;
+
+        var margin = Math.Abs(origMargin.Value);
+        var distance = (int)origDistance.Value;
+        var bandTwips = margin > distance ? margin - distance : margin;
+        var bandCm = Math.Max(0.8, Math.Min(8, OoxmlUnits.TwipsToCm(bandTwips)));
+        var expected = Math.Clamp(origMargin.Value - (int)OoxmlUnits.CmToTwips(bandCm), 0, 720);
+
+        return Math.Abs(expected - (int)targetDistance.Value) <= 2;
+    }
+
+    private static void PreserveSectionExtras(MainDocumentPart origMain, MainDocumentPart targetMain)
+    {
+        var origSect = origMain.Document?.Body?.Elements<SectionProperties>().LastOrDefault();
+        var targetSect = targetMain.Document?.Body?.Elements<SectionProperties>().LastOrDefault();
+        if (origSect == null || targetSect == null) return;
+
+        var origMar = origSect.GetFirstChild<PageMargin>();
+        var targetMar = targetSect.GetFirstChild<PageMargin>();
+        if (origMar != null && targetMar != null)
+        {
+            // Odległość nagłówka/stopki od krawędzi strony wraca z oryginału PER PASMO, gdy pasmo nie istnieje po zapisie
+            // albo jego wysokość nie została zmieniona w edytorze. Writer odtwarza odległość z wysokości pasma
+            // (margines − pasmo), a pasmo jest po drodze przycinane do 0,8–8 cm i ma domyślne 0,5" — dla marginesu 964
+            // i odległości 720 dawało to 511 (stopka) i 244 (brak nagłówka) zamiast 720 (dokument_tabele, 2026-09-28).
+            if (origMar.Header != null && (!targetMain.HeaderParts.Any() || BandUnchanged(origMar.Top, origMar.Header, targetMar.Top, targetMar.Header)))
+                targetMar.Header = origMar.Header.Value;
+            if (origMar.Footer != null && (!targetMain.FooterParts.Any() || BandUnchanged(origMar.Bottom, origMar.Footer, targetMar.Bottom, targetMar.Footer)))
+                targetMar.Footer = origMar.Footer.Value;
+            if (origMar.Gutter != null && targetMar.Gutter == null) targetMar.Gutter = origMar.Gutter.Value;
+        }
+
+        foreach (var localName in new[] { "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "textDirection", "bidi", "rtlGutter" })
+        {
+            if (targetSect.ChildElements.Any(c => c.LocalName == localName)) continue;
+            var source = origSect.ChildElements.FirstOrDefault(c => c.LocalName == localName);
+            if (source == null) continue;
+            InsertInSchemaOrder(targetSect, source.CloneNode(true), SectPrElementOrder);
+        }
+    }
+
+    /// <summary>
+    /// Układ pakietu jak w Wordzie: <c>[Content_Types].xml</c> z <c>Default xml=application/xml</c> + <c>Override</c>
+    /// dla części XML (System.IO.Packaging deklarowało typ GŁÓWNEJ części jako domyślny dla rozszerzenia xml)
+    /// oraz obrazy w <c>word/media/</c> zamiast <c>/media/</c>. Operacja na ZIP-ie po zapisie SDK; każdy błąd = pakiet bez zmian.
+    /// </summary>
+    private static byte[] NormalizePackageLayout(byte[] package)
+    {
+        try
+        {
+            using var ms = new MemoryStream();
+            ms.Write(package, 0, package.Length);
+            ms.Position = 0;
+
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Update, leaveOpen: true))
+            {
+                var renames = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var entry in zip.Entries.Where(e => e.FullName.StartsWith("media/", StringComparison.Ordinal) && !e.FullName.EndsWith("/")).ToList())
+                {
+                    var targetName = "word/" + entry.FullName;
+                    if (zip.GetEntry(targetName) != null) continue;
+                    byte[] bytes;
+                    using (var s = entry.Open()) using (var buffer = new MemoryStream()) { s.CopyTo(buffer); bytes = buffer.ToArray(); }
+                    var moved = zip.CreateEntry(targetName, CompressionLevel.Optimal);
+                    using (var s = moved.Open()) s.Write(bytes, 0, bytes.Length);
+                    entry.Delete();
+                    renames["/" + entry.FullName] = "/" + targetName;
+                }
+
+                if (renames.Count > 0)
+                {
+                    foreach (var rels in zip.Entries.Where(e => e.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase) || e.FullName == "[Content_Types].xml").ToList())
+                    {
+                        var text = ReadEntry(rels);
+                        var updated = text;
+                        foreach (var (from, to) in renames)
+                        {
+                            updated = updated.Replace($"Target=\"{from}\"", $"Target=\"{to}\"", StringComparison.Ordinal)
+                                .Replace($"Target=\"..{from}\"", $"Target=\"{to.Substring("/word/".Length)}\"", StringComparison.Ordinal)
+                                .Replace($"PartName=\"{from}\"", $"PartName=\"{to}\"", StringComparison.Ordinal);
+                        }
+                        if (!ReferenceEquals(updated, text) && updated != text) WriteEntry(rels, updated);
+                    }
+                }
+
+                var contentTypes = zip.GetEntry("[Content_Types].xml");
+                if (contentTypes != null)
+                {
+                    XNamespace ct = "http://schemas.openxmlformats.org/package/2006/content-types";
+                    var doc = XDocument.Parse(ReadEntry(contentTypes));
+                    var root = doc.Root!;
+                    var xmlDefault = root.Elements(ct + "Default")
+                        .FirstOrDefault(d => string.Equals((string?)d.Attribute("Extension"), "xml", StringComparison.OrdinalIgnoreCase));
+                    var declared = (string?)xmlDefault?.Attribute("ContentType");
+                    if (xmlDefault != null && declared != null && !string.Equals(declared, "application/xml", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var overridden = new HashSet<string>(root.Elements(ct + "Override").Select(o => (string?)o.Attribute("PartName") ?? string.Empty), StringComparer.OrdinalIgnoreCase);
+                        foreach (var entry in zip.Entries)
+                        {
+                            var name = "/" + entry.FullName;
+                            if (!entry.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) || entry.FullName == "[Content_Types].xml") continue;
+                            if (overridden.Contains(name)) continue;
+                            root.Add(new XElement(ct + "Override", new XAttribute("PartName", name), new XAttribute("ContentType", declared)));
+                        }
+                        xmlDefault.SetAttributeValue("ContentType", "application/xml");
+                        WriteEntry(contentTypes, doc.Declaration + Environment.NewLine + doc.Root);
+                    }
+                }
+            }
+
+            return ms.ToArray();
+        }
+        catch
+        {
+            return package;
+        }
+
+        static string ReadEntry(ZipArchiveEntry entry)
+        {
+            using var s = entry.Open();
+            using var reader = new StreamReader(s, System.Text.Encoding.UTF8);
+            return reader.ReadToEnd();
+        }
+
+        static void WriteEntry(ZipArchiveEntry entry, string content)
+        {
+            using var s = entry.Open();
+            s.SetLength(0);
+            using var writer = new StreamWriter(s, new System.Text.UTF8Encoding(false));
+            writer.Write(content);
+        }
+    }
+
+    /// <summary>
+    /// Właściwości znaku, których CSS nie niesie, a Word tak: język runu (słownik, dzielenie wyrazów), kerning,
+    /// rozmiar dla pism złożonych i odwołania do fontów MOTYWU (asciiTheme/hAnsiTheme…). Reader wystawia je jako
+    /// data-* na spanie; tu wracają do w:rPr, o ile użytkownik nie zmienił fontu w edytorze.
+    /// </summary>
+    private static void ApplyRunDataAttributes(RunProperties props, HtmlNode node)
+    {
+        var lang = node.GetAttributeValue("data-lang", "");
+        if (!string.IsNullOrEmpty(lang) && !props.Elements<Languages>().Any())
+            props.Append(new Languages { Val = lang });
+
+        if (uint.TryParse(node.GetAttributeValue("data-kern", ""), out var kern) && !props.Elements<Kern>().Any())
+            props.Append(new Kern { Val = kern });
+
+        var szCs = node.GetAttributeValue("data-sz-cs", "");
+        if (!string.IsNullOrEmpty(szCs) && !props.Elements<FontSizeComplexScript>().Any())
+            props.Append(new FontSizeComplexScript { Val = szCs });
+
+        // Literalne fonty dla pism złożonych / wschodnioazjatyckich (w:cs / w:eastAsia) — CSS ich nie niesie.
+        var csFont = node.GetAttributeValue("data-rfonts-cs", "");
+        var eaFont = node.GetAttributeValue("data-rfonts-ea", "");
+        if (!string.IsNullOrEmpty(csFont) || !string.IsNullOrEmpty(eaFont))
+        {
+            var literalFonts = props.GetFirstChild<RunFonts>();
+            if (literalFonts == null) { literalFonts = new RunFonts(); props.Append(literalFonts); }
+            if (!string.IsNullOrEmpty(csFont) && literalFonts.ComplexScript == null) literalFonts.ComplexScript = csFont;
+            if (!string.IsNullOrEmpty(eaFont) && literalFonts.EastAsia == null) literalFonts.EastAsia = eaFont;
+        }
+
+        var theme = node.GetAttributeValue("data-rfonts-theme", "");
+        if (string.IsNullOrEmpty(theme)) return;
+
+        var resolved = node.GetAttributeValue("data-font-resolved", "");
+        var fonts = props.GetFirstChild<RunFonts>();
+        var literal = fonts?.Ascii?.Value ?? fonts?.HighAnsi?.Value;
+        // Użytkownik zmienił font w edytorze → literał wygrywa, motyw nie wraca.
+        if (!string.IsNullOrEmpty(literal) && !string.IsNullOrEmpty(resolved) &&
+            !string.Equals(literal.Trim(), resolved.Trim(), StringComparison.OrdinalIgnoreCase))
+            return;
+
+        fonts ??= new RunFonts();
+        if (fonts.Parent == null) props.Append(fonts);
+        foreach (var pair in theme.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var idx = pair.IndexOf(':');
+            if (idx <= 0) continue;
+            var key = pair[..idx];
+            var value = new EnumValue<ThemeFontValues> { InnerText = pair[(idx + 1)..] };
+            switch (key)
+            {
+                case "ascii": fonts.AsciiTheme = value; fonts.Ascii = null; break;
+                case "hAnsi": fonts.HighAnsiTheme = value; fonts.HighAnsi = null; break;
+                case "cs": fonts.ComplexScriptTheme = value; break;
+                case "ea": fonts.EastAsiaTheme = value; break;
+            }
+        }
+    }
+
+    private static bool HasRunDataAttributes(HtmlNode node) =>
+        node.Attributes.Contains("data-lang") || node.Attributes.Contains("data-kern")
+        || node.Attributes.Contains("data-sz-cs") || node.Attributes.Contains("data-rfonts-theme")
+        || node.Attributes.Contains("data-rfonts-cs") || node.Attributes.Contains("data-rfonts-ea");
+
+    /// <summary>
+    /// Właściwości akapitu spoza CSS: formatowanie znaku końca akapitu (w:pPr/w:rPr, base64 XML w data-mark-rpr —
+    /// wysokość pustych akapitów, format tekstu dopisanego w Wordzie) i dokładne twipsy wcięć (data-ind-*-tw),
+    /// które przez px traciły do 15 twips na wartość. Twipsy wracają tylko, gdy px w CSS nadal im odpowiada.
+    /// </summary>
+    private static void ApplyParagraphDataAttributes(ParagraphProperties props, HtmlNode node)
+    {
+        var markRpr = node.GetAttributeValue("data-mark-rpr", "");
+        if (!string.IsNullOrEmpty(markRpr) && props.GetFirstChild<ParagraphMarkRunProperties>() == null)
+        {
+            try
+            {
+                var xml = System.Text.Encoding.UTF8.GetString(System.Convert.FromBase64String(markRpr));
+                var mark = new ParagraphMarkRunProperties(xml);
+                // Deklaracja xmlns:w z OuterXml klonu jest zbędna (korzeń dokumentu ją niesie) — Word jej nie zapisuje.
+                mark.RemoveNamespaceDeclaration("w");
+                props.Append(mark);
+            }
+            catch
+            {
+                // uszkodzony atrybut — akapit bez znaku formatowania, jak dotąd
+            }
+        }
+
+        var style = node.GetAttributeValue("style", "");
+        var indentation = props.GetFirstChild<Indentation>();
+
+        int? Twips(string attr) => int.TryParse(node.GetAttributeValue(attr, ""), out var tw) ? tw : null;
+
+        bool CssMatches(string cssProp, int twips)
+        {
+            var m = Regex.Match(style, $@"(?<![\w-]){Regex.Escape(cssProp)}:\s*(-?[\d.]+)px");
+            if (!m.Success) return false;
+            var px = double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            return Math.Abs(Math.Abs(px) - Math.Abs(OoxmlUnits.TwipsToPixels(Math.Abs(twips)))) <= 1.0;
+        }
+
+        if (Twips("data-ind-left-tw") is { } left && CssMatches("margin-left", left))
+        {
+            indentation ??= AppendIndentation(props);
+            indentation.Left = left.ToString();
+        }
+        if (Twips("data-ind-right-tw") is { } right && CssMatches("margin-right", right))
+        {
+            indentation ??= AppendIndentation(props);
+            indentation.Right = right.ToString();
+        }
+        if (Twips("data-ind-hanging-tw") is { } hanging && CssMatches("text-indent", hanging))
+        {
+            indentation ??= AppendIndentation(props);
+            indentation.Hanging = ((uint)hanging).ToString();
+            indentation.FirstLine = null;
+        }
+        else if (Twips("data-ind-first-line-tw") is { } firstLine && CssMatches("text-indent", firstLine))
+        {
+            indentation ??= AppendIndentation(props);
+            indentation.FirstLine = ((uint)firstLine).ToString();
+        }
+
+        static Indentation AppendIndentation(ParagraphProperties p)
+        {
+            var ind = new Indentation();
+            p.Append(ind);
+            return ind;
+        }
+    }
+
+    /// <summary>
+    /// Porządkuje dzieci KAŻDEGO w:rPr (runów i znaków akapitu) we wszystkich częściach treści
+    /// (body, nagłówki, stopki, przypisy) zgodnie ze schematem OOXML (EG_RPrBase).
+    /// </summary>
+    private static void NormalizeRunPropertiesOrder(WordprocessingDocument document)
+    {
+        var mainPart = document.MainDocumentPart;
+        if (mainPart == null) return;
+
+        var roots = new List<OpenXmlPartRootElement?> { mainPart.Document };
+        roots.AddRange(mainPart.HeaderParts.Select(p => (OpenXmlPartRootElement?)p.Header));
+        roots.AddRange(mainPart.FooterParts.Select(p => (OpenXmlPartRootElement?)p.Footer));
+        roots.Add(mainPart.FootnotesPart?.Footnotes);
+        roots.Add(mainPart.EndnotesPart?.Endnotes);
+
+        foreach (var root in roots)
+        {
+            if (root == null) continue;
+
+            foreach (var props in root.Descendants<RunProperties>().ToList())
+            {
+                // Pusty <w:rPr/> to szum (Word go nie zapisuje) — 124 zbędne różnice w porównaniu v1↔v2.
+                if (!props.HasChildren && !props.HasAttributes) { props.Remove(); continue; }
+                NormalizeRunPropertiesOrder(props);
+            }
+
+            foreach (var props in root.Descendants<ParagraphMarkRunProperties>())
+                NormalizeRunPropertiesOrder(props);
+        }
+    }
+
+    /// <summary>
+    /// Kolejność dzieci w:rPr wg schematu (CT_ParaRPr: ins/del/moveFrom/moveTo, potem EG_RPrBase:
+    /// rStyle, rFonts, b, bCs, i, iCs, caps, smallCaps, strike, dstrike, outline, shadow, emboss,
+    /// imprint, noProof, snapToGrid, vanish, webHidden, color, spacing, w, kern, position, sz, szCs,
+    /// highlight, u, effect, bdr, shd, fitText, vertAlign, rtl, cs, em, lang, eastAsianLayout,
+    /// specVanish, oMath, rPrChange). Sort stabilny; nieznane elementy lądują przed rPrChange.
+    /// </summary>
+    private static void NormalizeRunPropertiesOrder(OpenXmlCompositeElement props)
+    {
+        if (!props.HasChildren) return;
+
+        static int Rank(OpenXmlElement el) => el switch
+        {
+            Inserted => 0,
+            Deleted => 1,
+            MoveFrom => 2,
+            MoveTo => 3,
+            RunStyle => 10,
+            RunFonts => 11,
+            Bold => 12,
+            BoldComplexScript => 13,
+            Italic => 14,
+            ItalicComplexScript => 15,
+            Caps => 16,
+            SmallCaps => 17,
+            Strike => 18,
+            DoubleStrike => 19,
+            Outline => 20,
+            Shadow => 21,
+            Emboss => 22,
+            Imprint => 23,
+            NoProof => 24,
+            SnapToGrid => 25,
+            Vanish => 26,
+            WebHidden => 27,
+            Color => 28,
+            Spacing => 29,
+            CharacterScale => 30,
+            Kern => 31,
+            Position => 32,
+            FontSize => 33,
+            FontSizeComplexScript => 34,
+            Highlight => 35,
+            Underline => 36,
+            TextEffect => 37,
+            Border => 38,
+            Shading => 39,
+            FitText => 40,
+            VerticalTextAlignment => 41,
+            RightToLeftText => 42,
+            ComplexScript => 43,
+            Emphasis => 44,
+            Languages => 45,
+            EastAsianLayout => 46,
+            SpecVanish => 47,
+            OfficeMath => 48,
+            RunPropertiesChange => 60,
+            _ => 50
+        };
+
+        var children = props.ChildElements.ToList();
+        var sorted = false;
+
+        for (var i = 1; i < children.Count && !sorted; i++)
+            sorted = Rank(children[i - 1]) > Rank(children[i]);
+
+        if (!sorted) return; // już w porządku — nie przebudowujemy drzewa bez potrzeby
+
+        var ordered = children.OrderBy(Rank).ToList();
+        props.RemoveAllChildren();
+        foreach (var child in ordered)
+            props.Append(child);
     }
 
     /// <summary>
@@ -405,13 +1153,21 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
                 fonts.FeedData(s);
             }
 
+            // settings.xml w całości (compat/compatibilityMode, tabulatory, język motywu…), numbering.xml
+            // z definicjami, do których odwołują się style, app.xml, właściwości sekcji spoza modelu edytora.
+            PreserveSettings(origMain, targetMain);
+            PreserveNumbering(origMain, targetMain);
+            PreserveWebSettings(origMain, targetMain);
+            PreserveAppProperties(original, target);
+            PreserveSectionExtras(origMain, targetMain);
+
             PreserveNoteProperties(origMain, targetMain);
             PreserveEditProtection(origMain, targetMain, target);
 
             target.Save();
         }
 
-        return ms.ToArray();
+        return NormalizePackageLayout(ms.ToArray());
     }
 
     /// <summary>Token w:numFmt przypisów (podzbiór wspierany przez GUI) → wartość OOXML.</summary>
@@ -1640,6 +2396,9 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
             props.Append(tabs);
         }
 
+        // Znak końca akapitu i dokładne twipsy wcięć (data-* z readera) — patrz ApplyParagraphDataAttributes.
+        ApplyParagraphDataAttributes(props, node);
+
         // pStyle/tabs dokładane są PO ApplyParagraphStyle — przywróć kolejność schematu
         // (pStyle pierwsze, tabs przed spacing/jc).
         NormalizeParagraphPropertiesOrder(props);
@@ -1691,7 +2450,15 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
     {
         var paragraph = new Paragraph();
         var props = new ParagraphProperties();
-        props.Append(new ParagraphStyleId { Val = $"Heading{level}" });
+
+        // Oryginalny identyfikator stylu nagłówka (reader: data-style-id, np. „Nagwek1" z polskiego Worda)
+        // — bez tego zapis wpisywał „Heading1", którego nie ma w zachowanym styles.xml: Word brał Normalny,
+        // ginął poziom konspektu (nawigacja, spis treści), a wygląd ratowało tylko zapieczone formatowanie.
+        var originalStyleId = node.GetAttributeValue("data-style-id", "");
+        var headingStyleId = string.IsNullOrEmpty(originalStyleId) ? $"Heading{level}" : originalStyleId;
+        if (headingStyleId != $"Heading{level}")
+            _headingStyleAliases.TryAdd(headingStyleId, level);
+        props.Append(new ParagraphStyleId { Val = headingStyleId });
 
         // PEŁNE właściwości akapitu z inline CSS (gap-analysis pkt 1): dotąd nagłówki szły
         // przez ApplyParagraphStyleExtras (sam text-align) — spacing/wcięcia/tło/ramki/
@@ -1701,6 +2468,9 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
         {
             ApplyParagraphStyle(props, style);
         }
+
+        ApplyParagraphDataAttributes(props, node);
+        NormalizeParagraphPropertiesOrder(props);
 
         paragraph.Append(props);
         AttachPendingTextBoxes(paragraph);
@@ -1890,12 +2660,39 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
             var markSizeRaw = child.GetAttributeValue("data-mark-size", "");
             var hasMarkColor = Regex.IsMatch(markColorRaw, "^[0-9A-Fa-f]{6}$");
             var hasMarkSize = Regex.IsMatch(markSizeRaw, @"^\d{1,4}$");
+            // Pełny znak końca akapitu z oryginału (data-mark-rpr: fonty motywu, lang, szCs…) jako baza;
+            // kontrakt GUI data-mark-color/size nakładany na wierzch (kolejność EG_RPrBase: color przed sz).
+            ParagraphMarkRunProperties? markProps = null;
+            var liMarkRpr = child.GetAttributeValue("data-mark-rpr", "");
+            if (!string.IsNullOrEmpty(liMarkRpr))
+            {
+                try
+                {
+                    markProps = new ParagraphMarkRunProperties(System.Text.Encoding.UTF8.GetString(System.Convert.FromBase64String(liMarkRpr)));
+                    markProps.RemoveNamespaceDeclaration("w");
+                }
+                catch
+                {
+                    markProps = null;
+                }
+            }
             if (hasMarkColor || hasMarkSize)
             {
-                // Jeden wspólny rPr znaku końca akapitu (kolejność EG_RPrBase: color przed sz).
-                var markProps = new ParagraphMarkRunProperties();
-                if (hasMarkColor) markProps.Append(new Color { Val = markColorRaw });
-                if (hasMarkSize) markProps.Append(new FontSize { Val = markSizeRaw });
+                markProps ??= new ParagraphMarkRunProperties();
+                if (hasMarkColor)
+                {
+                    markProps.RemoveAllChildren<Color>();
+                    markProps.Append(new Color { Val = markColorRaw });
+                }
+                if (hasMarkSize)
+                {
+                    markProps.RemoveAllChildren<FontSize>();
+                    markProps.Append(new FontSize { Val = markSizeRaw });
+                }
+            }
+            if (markProps != null && markProps.HasChildren)
+            {
+                NormalizeRunPropertiesOrder(markProps);
                 props.Append(markProps);
                 NormalizeParagraphPropertiesOrder(props);
             }
@@ -3930,6 +4727,22 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
         int.TryParse(node.GetAttributeValue("data-crop-b", "0"), out var cropB);
         var hasCrop = cropL > 0 || cropR > 0 || cropT > 0 || cropB > 0;
 
+        // Dokładne tysięczne procenta z oryginału (data-crop-raw="l;r;t;b") — używane, gdy pełne procenty
+        // nadal im odpowiadają (GUI nie edytuje kadru); inaczej wartości z data-crop-* jak dotąd.
+        int[] cropRaw = { cropL * 1000, cropR * 1000, cropT * 1000, cropB * 1000 };
+        var rawAttr = node.GetAttributeValue("data-crop-raw", "");
+        if (!string.IsNullOrEmpty(rawAttr))
+        {
+            var parts = rawAttr.Split(';');
+            if (parts.Length == 4 && parts.All(p => int.TryParse(p, out _)))
+            {
+                var parsed = parts.Select(int.Parse).ToArray();
+                var percents = new[] { cropL, cropR, cropT, cropB };
+                if (parsed.Select((v, i) => v / 1000 == percents[i]).All(x => x))
+                    cropRaw = parsed;
+            }
+        }
+
         // BlipFill — with optional srcRect carrying the crop percentages.
         var blip = new DocumentFormat.OpenXml.Drawing.Blip { Embed = relationshipId };
         var blipFill = new DocumentFormat.OpenXml.Drawing.Pictures.BlipFill(blip);
@@ -3937,10 +4750,10 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
         {
             blipFill.Append(new DocumentFormat.OpenXml.Drawing.SourceRectangle
             {
-                Left = cropL * 1000,
-                Right = cropR * 1000,
-                Top = cropT * 1000,
-                Bottom = cropB * 1000
+                Left = cropRaw[0],
+                Right = cropRaw[1],
+                Top = cropRaw[2],
+                Bottom = cropRaw[3]
             });
         }
         blipFill.Append(new DocumentFormat.OpenXml.Drawing.Stretch(new DocumentFormat.OpenXml.Drawing.FillRectangle()));
@@ -4569,9 +5382,11 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
     private RunProperties? MergeRunProps(RunProperties? baseRunProps, HtmlNode node)
     {
         var style = node.GetAttributeValue("style", "");
-        if (string.IsNullOrEmpty(style)) return baseRunProps;
+        var hasData = HasRunDataAttributes(node);
+        if (string.IsNullOrEmpty(style) && !hasData) return baseRunProps;
         var merged = (baseRunProps?.CloneNode(true) as RunProperties) ?? new RunProperties();
-        ApplyRunStyle(merged, style);
+        if (!string.IsNullOrEmpty(style)) ApplyRunStyle(merged, style);
+        if (hasData) ApplyRunDataAttributes(merged, node);
         return merged.HasChildren ? merged : baseRunProps;
     }
 
@@ -4854,6 +5669,7 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
                 // Parsuj style inline
                 var style = node.GetAttributeValue("style", "");
                 ApplyRunStyle(newProps, style);
+                ApplyRunDataAttributes(newProps, node);
 
                 foreach (var child in node.ChildNodes)
                 {
@@ -5523,12 +6339,24 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
             if (!props.Elements<Bold>().Any())
                 props.Append(new Bold());
         }
+        // Jawne WYŁĄCZENIE pogrubienia (reader: <w:b w:val="0"/> → font-weight:normal) — musi wrócić jako w:b val=0,
+        // inaczej tekst w stylu pogrubionym (np. wiersz nagłówkowy tabeli) po zapisie znów jest pogrubiony.
+        else if (Regex.IsMatch(style, @"font-weight:\s*(normal|[1-5]\d{2})\b"))
+        {
+            if (!props.Elements<Bold>().Any())
+                props.Append(new Bold { Val = false });
+        }
 
         // Font-style
         if (style.Contains("font-style:italic") || style.Contains("font-style: italic"))
         {
             if (!props.Elements<Italic>().Any())
                 props.Append(new Italic());
+        }
+        else if (Regex.IsMatch(style, @"font-style:\s*normal\b"))
+        {
+            if (!props.Elements<Italic>().Any())
+                props.Append(new Italic { Val = false });
         }
 
         // Text-decoration: obsługa wielu wartości
@@ -6297,6 +7125,18 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
     /// OD NOWA z definicji stanu (kod + font) — glif w HTML jest już zmapowany na Unicode
     /// i dla stanów w Wingdings nie nadaje się do zapisu 1:1.
     /// </summary>
+    /// <summary>
+    /// Znaki zaznaczenia wybierane w edytorze (kontrakt GUI: <c>data-checked-mark</c> = cross | check | tick) →
+    /// definicja stanu „zaznaczone" formantu: kod Unicode (hex) + font, w którym Word ma ten znak.
+    /// Krzyżyk = domyślna definicja Worda (2612, MS Gothic).
+    /// </summary>
+    private static readonly Dictionary<string, (string Hex, string Font)> SdtCheckboxMarks = new(StringComparer.Ordinal)
+    {
+        ["cross"] = ("2612", "MS Gothic"),
+        ["check"] = ("2611", "Segoe UI Symbol"),
+        ["tick"] = ("2714", "Segoe UI Symbol"),
+    };
+
     private SdtRun BuildSdtCheckboxRunFromHtml(HtmlNode node, RunProperties? inheritedProps)
     {
         var isChecked = node.GetAttributeValue("data-checked", "0") == "1";
@@ -6311,6 +7151,12 @@ public class HtmlToDocxConverter : IHtmlToDocxConverter
 
         var checkedState = checkBox.GetFirstChild<W14.CheckedState>();
         var uncheckedState = checkBox.GetFirstChild<W14.UncheckedState>();
+
+        // Jawny wybór znaku zaznaczenia w edytorze (menu „Pola wyboru" → „Znak zaznaczenia") ma pierwszeństwo przed
+        // definicją z oryginału i przed domyślną: GUI ustawia data-checked-mark tylko przy wstawieniu pola lub zmianie znaku.
+        if (SdtCheckboxMarks.TryGetValue(node.GetAttributeValue("data-checked-mark", ""), out var chosenMark))
+            checkedState = new W14.CheckedState { Val = chosenMark.Hex, Font = chosenMark.Font };
+
         checkBox.RemoveAllChildren();
         checkBox.Append(new W14.Checked { Val = isChecked ? W14.OnOffValues.One : W14.OnOffValues.Zero });
         checkBox.Append(checkedState ?? new W14.CheckedState { Val = "2612", Font = "MS Gothic" });

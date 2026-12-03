@@ -123,6 +123,7 @@ describe('EditorToolbarComponent — ENTER w polu rozmiaru czcionki', () => {
   let component: EditorToolbarComponent;
 
   beforeEach(async () => {
+    localStorage.removeItem('d2.editor.checkboxMark');
     await TestBed.configureTestingModule({ imports: [EditorToolbarComponent] }).compileComponents();
     fixture = TestBed.createComponent(EditorToolbarComponent);
     component = fixture.componentInstance;
@@ -208,5 +209,123 @@ describe('EditorToolbarComponent — przycisk „Pokaż wszystko"', () => {
       currentStyle: {},
     };
     expect(component.isFormattingMarksActive()).toBe(true);
+  });
+});
+
+/**
+ * Menu „Pola wyboru" (zgłoszenie: „element w toolbarze totalnie niezrozumiały"): dwie sekcje — „Wstaw"
+ * (lista kontrolna / pojedyncze pole) i „Pole pod kursorem" (zaznacz / odznacz). Pozycja przełączania
+ * mówi, CO zrobi (etykieta ze stanu pola pod karetką) i jest wyszarzona, gdy pod kursorem nie ma pola.
+ */
+describe('EditorToolbarComponent — menu pól wyboru', () => {
+  let fixture: ComponentFixture<EditorToolbarComponent>;
+  let component: EditorToolbarComponent;
+  let emitted: { command: EditorCommand; value?: string }[];
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({ imports: [EditorToolbarComponent] }).compileComponents();
+    fixture = TestBed.createComponent(EditorToolbarComponent);
+    component = fixture.componentInstance;
+    emitted = [];
+    component.command.subscribe((event) => emitted.push(event));
+  });
+
+  function open(formatting: Partial<EditorState['currentFormatting']>): void {
+    component.editorState = {
+      isModified: false, canUndo: false, canRedo: false, wordCount: 0,
+      currentFormatting: {
+        bold: false, italic: false, underline: false,
+        strikethrough: false, subscript: false, superscript: false,
+        ...formatting,
+      },
+      currentStyle: {},
+    };
+    component.toggleCheckboxMenu();
+    fixture.detectChanges();
+  }
+
+  function options(): HTMLButtonElement[] {
+    return Array.from(fixture.nativeElement.querySelectorAll('.checkbox-option')) as HTMLButtonElement[];
+  }
+
+  function title(option: HTMLElement): string {
+    return (option.querySelector('.checkbox-option-title')!.textContent ?? '').replace(/\s+/g, ' ').trim();
+  }
+
+  it('dzieli menu na „Wstaw" i „Pole pod kursorem", każda pozycja ma nazwę i opis', () => {
+    open({});
+
+    const sections = Array.from(fixture.nativeElement.querySelectorAll('.checkbox-menu-section'))
+      .map((el) => (el as HTMLElement).textContent?.trim());
+    expect(sections).toEqual(['Wstaw', 'Pole pod kursorem', 'Znak zaznaczenia']);
+    expect(options().map(title)).toEqual(['Lista kontrolna', 'Pojedyncze pole wyboru', 'Zaznacz pole']);
+    options().forEach((option) =>
+      expect((option.querySelector('.checkbox-option-hint')!.textContent ?? '').trim().length).toBeGreaterThan(20));
+  });
+
+  it('bez pola pod kursorem „Zaznacz pole" jest wyszarzone i mówi, co zrobić', () => {
+    open({ checkboxState: null });
+
+    const toggle = options()[2];
+    expect(toggle.disabled).toBe(true);
+    expect(toggle.textContent).toContain('ustaw kursor w punkcie listy kontrolnej');
+  });
+
+  it('etykieta przełączania wynika ze stanu pola: puste → „Zaznacz pole", odhaczone → „Odznacz pole"', () => {
+    open({ checkboxList: true, checkboxState: 'unchecked' });
+    expect(options()[2].disabled).toBe(false);
+    expect(title(options()[2])).toBe('Zaznacz pole');
+
+    component.toggleCheckboxMenu();
+    open({ checkboxList: true, checkboxState: 'checked' });
+    expect(title(options()[2])).toBe('Odznacz pole');
+
+    options()[2].click();
+    expect(emitted).toEqual([{ command: 'toggleCheckboxBullet', value: undefined }]);
+    expect(component.showCheckboxMenu()).toBe(false);
+  });
+
+  it('lista kontrolna pod kursorem jest oznaczona jako włączona i opisuje, że klik ją zdejmie', () => {
+    open({ checkboxList: true, checkboxState: 'unchecked' });
+
+    const list = options()[0];
+    expect(list.classList.contains('selected')).toBe(true);
+    expect(list.getAttribute('aria-checked')).toBe('true');
+    expect(list.textContent).toContain('włączona');
+    expect(list.textContent).toContain('z powrotem na zwykłe akapity');
+  });
+
+  it('sekcja „Znak zaznaczenia": krzyżyk domyślnie, wybór zapamiętany, zastosowany i widoczny w pozycji „Zaznacz pole"', () => {
+    open({ checkboxList: true, checkboxState: 'unchecked' });
+
+    const sections = Array.from(fixture.nativeElement.querySelectorAll('.checkbox-menu-section'))
+      .map((el) => (el as HTMLElement).textContent?.trim());
+    expect(sections).toEqual(['Wstaw', 'Pole pod kursorem', 'Znak zaznaczenia']);
+
+    const marks = (): HTMLButtonElement[] => Array.from(fixture.nativeElement.querySelectorAll('.checkbox-mark'));
+    expect(marks().map((mark) => mark.querySelector('.checkbox-mark-glyph')!.textContent)).toEqual(['☒', '☑', '✔']);
+    expect(marks().map((mark) => mark.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false']);
+    expect(options()[2].querySelector('.checkbox-option-glyph')!.textContent).toBe('☒');
+
+    marks()[1].click();
+    fixture.detectChanges();
+
+    expect(emitted).toEqual([{ command: 'applyCheckboxMark', value: undefined }]);
+    expect(marks().map((mark) => mark.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false']);
+    expect(options()[2].querySelector('.checkbox-option-glyph')!.textContent).toBe('☑');
+    expect(localStorage.getItem('d2.editor.checkboxMark')).toBe('check');
+    // Menu zostaje otwarte — widać, co jest wybrane.
+    expect(component.showCheckboxMenu()).toBe(true);
+  });
+
+  it('pozycje „Wstaw" emitują komendy edytora i zamykają menu', () => {
+    open({});
+    options()[0].click();
+    component.toggleCheckboxMenu();
+    fixture.detectChanges();
+    options()[1].click();
+
+    expect(emitted.map((event) => event.command)).toEqual(['checkboxList', 'insertCheckboxControl']);
+    expect(component.showCheckboxMenu()).toBe(false);
   });
 });

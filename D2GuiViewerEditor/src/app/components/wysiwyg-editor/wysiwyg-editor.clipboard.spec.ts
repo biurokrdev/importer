@@ -373,5 +373,43 @@ describe('WysiwygEditorComponent — schowek', () => {
       expect(data.get('text/html')).toContain('data-d2-clip');
       expect(editor.textContent).toBe('tekst');
     });
+
+    it('copy kilku akapitów: text/plain bez pustych linii między nimi', () => {
+      editor.innerHTML = '<p id="a">Linia 1</p>\n<p>Linia 2</p>\n<p id="c">Linia 3<br></p>';
+      selectNodes(editor.querySelector('#a')!, editor.querySelector('#c')!);
+      const { event, data } = fakeClipboardEvent();
+
+      (component as any).handleCopyOrCut(event, false);
+
+      expect(data.get('text/plain')).toBe('Linia 1\nLinia 2\nLinia 3');
+    });
+
+    it('copy zapieka odstępy akapitów bez inline margin (inaczej cel daje domyślne ~1em)', () => {
+      editor.innerHTML = '<p id="a">A</p><p id="b" style="margin-bottom:6pt">B</p>';
+      selectNodes(editor.querySelector('#a')!, editor.querySelector('#b')!);
+      const { event, data } = fakeClipboardEvent();
+
+      (component as any).handleCopyOrCut(event, false);
+
+      const tmp = document.createElement('div');
+      tmp.innerHTML = data.get('text/html')!;
+      const [pa, pb] = Array.from(tmp.querySelectorAll('p')) as HTMLElement[];
+      expect(pa.style.marginTop).not.toBe('');
+      expect(pa.style.marginBottom).not.toBe('');
+      expect(pa.getAttribute('data-d2-baked-margin')).toBe('tb');
+      expect(pb.style.marginBottom).toBe('6pt'); // jawny odstęp źródła nietknięty
+      expect(pb.getAttribute('data-d2-baked-margin')).toBe('t');
+    });
+
+    it('wklejka własna zdejmuje zapieczone marginesy (obowiązują docDefaults celu)', () => {
+      const fragment = (component as any).prepareClipboardFragment(
+        '<div data-d2-clip="1"><p style="margin-top:0px;margin-bottom:13px" data-d2-baked-margin="tb">A</p>' +
+        '<p style="margin-top:0px;margin-bottom:6pt" data-d2-baked-margin="t">B</p></div>') as DocumentFragment;
+
+      const [pa, pb] = Array.from(fragment.querySelectorAll('p')) as HTMLElement[];
+      expect(pa.hasAttribute('style')).toBe(false);
+      expect(pa.hasAttribute('data-d2-baked-margin')).toBe(false);
+      expect(pb.getAttribute('style')).toBe('margin-bottom: 6pt;');
+    });
   });
 });

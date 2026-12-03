@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>D2ViewerEditor.Api</RootNamespace>
@@ -15,7 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Swashbuckle.AspNetCore" Version="6.5.0" />
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="10.3.1" />
     <!-- Entra ID (Qutas/D2WebCore pattern): Identity.Web for WebApi token validation +
          downstream token acquisition (Microsoft Graph). Group→role mapping via IClaimsTransformation.
          JwtBearer is supplied transitively by Identity.Web (per-TFM), so it is NOT pinned here

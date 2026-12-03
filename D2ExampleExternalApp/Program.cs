@@ -1,7 +1,7 @@
 using System.Reflection;
 using D2ExampleExternalApp.Configuration;
 using Microsoft.Extensions.Options;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
 

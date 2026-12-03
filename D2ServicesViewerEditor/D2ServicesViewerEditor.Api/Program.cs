@@ -3,7 +3,7 @@ using D2ServicesViewerEditor.Api.Logging;
 using D2ViewerEditor.Application;
 using D2ViewerEditor.Application.Common.Security;
 using D2ViewerEditor.Infrastructure;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using Serilog;
 using System.Reflection;
 
@@ -114,19 +114,9 @@ try
             Type = SecuritySchemeType.ApiKey
         });
 
-        options.AddSecurityRequirement(new OpenApiSecurityRequirement
+        options.AddSecurityRequirement(document => new OpenApiSecurityRequirement
         {
-            {
-                new OpenApiSecurityScheme
-                {
-                    Reference = new OpenApiReference
-                    {
-                        Type = ReferenceType.SecurityScheme,
-                        Id = "ApiKey"
-                    }
-                },
-                Array.Empty<string>()
-            }
+            [new OpenApiSecuritySchemeReference("ApiKey", document)] = []
         });
     });
 

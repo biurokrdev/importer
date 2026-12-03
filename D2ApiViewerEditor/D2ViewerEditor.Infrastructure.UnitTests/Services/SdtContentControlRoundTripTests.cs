@@ -184,6 +184,35 @@ public class SdtContentControlRoundTripTests
         run.RunProperties!.RunFonts!.Ascii!.Value.Should().Be("Wingdings");
     }
 
+    [TestCase("cross", "2612", "MS Gothic", "☒")]
+    [TestCase("check", "2611", "Segoe UI Symbol", "☑")]
+    [TestCase("tick", "2714", "Segoe UI Symbol", "✔")]
+    public void CheckBox_MarkChosenInEditor_DefinesCheckedStateAndSurvivesRoundTrip(string mark, string hex, string font, string glyph)
+    {
+        // Menu „Pola wyboru" → „Znak zaznaczenia": GUI ustawia data-checked-mark; writer buduje z niego w14:checkedState.
+        var html =
+            "<p><span class=\"sdt-inline sdt-checkbox\" contenteditable=\"false\" data-sdt-checkbox=\"1\""
+            + $" data-checked=\"1\" data-checked-mark=\"{mark}\" data-checked-glyph=\"{glyph}\" data-unchecked-glyph=\"☐\">{glyph}</span> Zgoda</p>";
+
+        var bytes = _writer.Convert(html);
+        using var outDoc = WordprocessingDocument.Open(new MemoryStream(bytes), false);
+        var outSdt = outDoc.MainDocumentPart!.Document!.Body!.Descendants<SdtRun>().Single();
+
+        var checkBox = outSdt.SdtProperties!.GetFirstChild<W14.SdtContentCheckBox>()!;
+        checkBox.GetFirstChild<W14.CheckedState>()!.Val!.Value.Should().Be(hex);
+        checkBox.GetFirstChild<W14.CheckedState>()!.Font!.Value.Should().Be(font);
+        checkBox.GetFirstChild<W14.UncheckedState>()!.Val!.Value.Should().Be("2610");
+        outSdt.Descendants<Text>().Single().Text.Should().Be(glyph);
+        outSdt.Descendants<Run>().Single().RunProperties!.RunFonts!.Ascii!.Value.Should().Be(font);
+
+        // Po ponownym odczycie definicja wraca z dokumentu (data-sdt-props) — glif ten sam bez data-checked-mark.
+        var reread = _reader.Convert(new MemoryStream(bytes)).Html;
+        reread.Should().Contain($"data-checked-glyph=\"{glyph}\"").And.Contain("data-checked=\"1\"");
+        var again = _writer.Convert(reread);
+        using var againDoc = WordprocessingDocument.Open(new MemoryStream(again), false);
+        againDoc.MainDocumentPart!.Document!.Body!.Descendants<W14.CheckedState>().Single().Val!.Value.Should().Be(hex);
+    }
+
     [Test]
     public void CheckBox_InsertedInEditor_GetsWordDefaultDefinition()
     {

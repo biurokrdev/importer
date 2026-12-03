@@ -17,22 +17,18 @@ public class GetDocumentsQueryHandler : IRequestHandler<GetDocumentsQuery, Resul
     {
         try
         {
-            var documents = await _documentRepository.GetAllAsync(request.Skip, request.Take, cancellationToken);
+            var entries = await _documentRepository.ListAsync(cancellationToken);
 
-            var dtos = documents.Select(d =>
-            {
-                var activeVersion = d.GetActiveVersion();
-                return new DocumentListItemDto(
-                    MasterId: d.Id,
-                    Name: d.Name,
-                    MimeType: d.MimeType,
-                    CreatedAt: d.CreatedAt,
-                    ActiveVersionId: activeVersion?.Id ?? Guid.Empty,
-                    VersionNumber: activeVersion?.VersionNumber ?? 0,
-                    Status: d.Status.ToString(),
-                    LastModifiedBy: d.LastModifiedBy
-                );
-            }).ToList();
+            var dtos = entries.Select(e => new DocumentListItemDto(
+                MasterId: e.Id,
+                Name: e.Name,
+                MimeType: e.MimeType,
+                CreatedAt: e.CreatedAt,
+                ActiveVersionId: e.ActiveVersionId ?? Guid.Empty,
+                VersionNumber: e.ActiveVersionNumber ?? 0,
+                Status: e.Status.ToString(),
+                LastModifiedBy: e.LastModifiedBy
+            )).ToList();
 
             return Result<List<DocumentListItemDto>>.Success(dtos);
         }

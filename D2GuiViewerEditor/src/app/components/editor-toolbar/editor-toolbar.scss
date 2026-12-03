@@ -213,45 +213,170 @@
   top: 100%;
   left: 0;
   z-index: 1000;
-  min-width: 250px;
+  width: 340px;
   margin-top: 2px;
-  padding: 4px 0;
+  padding: 6px 0;
   background: white;
   border: 1px solid #ccc;
-  border-radius: 4px;
+  border-radius: 6px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+/* Nagłówek sekcji menu: „Wstaw” / „Pole pod kursorem” — mówi, czego dotyczą pozycje pod nim. */
+.checkbox-menu-section {
+  padding: 4px 14px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #888;
+  user-select: none;
 }
 
 .checkbox-option {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  align-items: flex-start;
+  gap: 12px;
   width: 100%;
-  padding: 7px 12px;
+  padding: 8px 14px;
   border: none;
   background: transparent;
   color: #333;
   font-size: 13px;
   text-align: left;
   cursor: pointer;
-  white-space: nowrap;
 }
 
-.checkbox-option:hover {
+.checkbox-option:hover:not(:disabled) {
   background: #f0f0f0;
 }
 
-.checkbox-option-glyph {
-  width: 18px;
-  font-size: 16px;
-  line-height: 1;
-  text-align: center;
+/* Lista kontrolna włączona w miejscu kursora — ten sam język co „zaznaczona opcja” w innych menu. */
+.checkbox-option.selected {
+  background: #e3f2fd;
+}
+
+.checkbox-option.selected:hover {
+  background: #d0e8ff;
+}
+
+.checkbox-option:disabled {
+  cursor: default;
+  color: #9e9e9e;
+}
+
+.checkbox-option:disabled .checkbox-option-hint {
+  color: #b0b0b0;
+}
+
+.checkbox-option-icon {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  color: #555;
+}
+
+.checkbox-option:disabled .checkbox-option-icon {
+  color: #bdbdbd;
+}
+
+.checkbox-option.selected .checkbox-option-icon {
+  color: #0066cc;
+}
+
+.checkbox-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.checkbox-option-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.checkbox-option-hint {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #6b6b6b;
+  white-space: normal;
+}
+
+.checkbox-option-badge {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: #0066cc;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.6;
 }
 
 .checkbox-option-separator {
   height: 1px;
-  margin: 4px 0;
+  margin: 6px 0;
   background: #e0e0e0;
+}
+
+/* Ikona-glif (stan po kliknięciu „Zaznacz/Odznacz pole”) — ten sam znak, który trafi do dokumentu. */
+.checkbox-option-glyph {
+  font-family: 'Segoe UI Symbol', 'Arial Unicode MS', sans-serif;
+  font-size: 19px;
+  line-height: 20px;
+  text-align: center;
+}
+
+/* Wybór znaku zaznaczenia: zwykła lista „ikona + nazwa”, jeden pod drugim; wybrany oznaczony samym podświetleniem. */
+.checkbox-marks {
+  display: flex;
+  flex-direction: column;
+}
+
+.checkbox-mark {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 14px;
+  border: none;
+  background: transparent;
+  color: #333;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.checkbox-mark:hover {
+  background: #f0f0f0;
+}
+
+.checkbox-mark.selected {
+  background: #e3f2fd;
+  color: #0066cc;
+}
+
+.checkbox-mark.selected:hover {
+  background: #d0e8ff;
+}
+
+.checkbox-mark-glyph {
+  flex: 0 0 20px;
+  width: 20px;
+  font-family: 'Segoe UI Symbol', 'Arial Unicode MS', sans-serif;
+  font-size: 19px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.checkbox-mark-label {
+  flex: 1 1 auto;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .font-family-select {

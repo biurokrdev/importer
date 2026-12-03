@@ -60,6 +60,20 @@ export const routes: Routes = [
             (m) => m.AdminStructureValidatorComponent,
           ),
       },
+      {
+        path: 'kondycja-dokumentu',
+        loadComponent: () =>
+          import('./pages/admin/admin-document-health/admin-document-health').then(
+            (m) => m.AdminDocumentHealthComponent,
+          ),
+      },
+      {
+        path: 'porownanie-dokumentow',
+        loadComponent: () =>
+          import('./pages/admin/admin-document-compare/admin-document-compare').then(
+            (m) => m.AdminDocumentCompareComponent,
+          ),
+      },
     ],
   },
   { path: '**', redirectTo: '' },

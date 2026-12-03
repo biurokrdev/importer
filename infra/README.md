@@ -36,7 +36,7 @@ To polecenie uruchomi **5 kontenerów**:
 | `d2viewereditor_postgres` | **5432** | Baza PostgreSQL 16 |
 | `d2viewereditor_pgadmin` | **5050** | pgAdmin (GUI do bazy) |
 | `d2viewereditor_fake_gcs` | **4443** | Emulacja Google Cloud Storage |
-| `d2viewereditor_api` | **8080** | Backend .NET 8 |
+| `d2viewereditor_api` | **8080** | Backend .NET 10 |
 | `d2viewereditor_frontend` | **4200** | Frontend Angular (nginx) |
 
 ### Sprawdzenie statusu

@@ -33,6 +33,7 @@ import {
   Endnote
 } from '../../models/document.model';
 import { normalizeWhitespace, resolvePlainText } from '../../core/utils/paste-text.util';
+import { clipboardPlainText } from '../../core/utils/clipboard-plain-text.util';
 import {
   applyListLabels,
   bulletGlyphFromContract,
@@ -52,6 +53,7 @@ import {
 } from '../../core/utils/table-grid.util';
 import { wordSingleFactor } from '../../core/utils/word-line-spacing.util';
 import { CSS_PX_PER_CM } from '../../core/utils/units.util';
+import { CheckboxMarkService } from '../../services/checkbox-mark.service';
 import {
   EMU_PER_PX,
   HfBandGeometry,
@@ -552,6 +554,8 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
   private _sanitizer = inject(DomSanitizer);
   private _hostRef = inject(ElementRef<HTMLElement>);
   private _cdr = inject(ChangeDetectorRef);
+  /** Wybrany znak zaznaczenia pól wyboru (krzyżyk domyślnie) — wspólny z menu toolbara. */
+  private _checkboxMarks = inject(CheckboxMarkService);
   /** Cache trusted-HTML per strona — KLUCZOWE dla wydajności i contenteditable.
    *  Bez tego każde change detection tworzy nowy obiekt SafeHtml, Angular widzi
    *  „zmianę" i rebinduje innerHTML co kasuje kursor + uniemożliwia pisanie. */
@@ -1303,6 +1307,15 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
    * font. Values are CSS-ready ('Arial', '11pt').
    */
   private _pendingInlineStyle: { fontFamily?: string; fontSize?: string } | null = null;
+
+  /**
+   * Stała referencja handlera `selectionchange` tej instancji — pozwala przepiąć jedyny
+   * listener na document z poprzedniej instancji na bieżącą i zdjąć go w ngOnDestroy.
+   */
+  private readonly _onDocumentSelectionChange = (): void => {
+    if (this._isDestroyed) return;
+    this.onSelectionChange();
+  };
   /** Caret position the pending style is valid at; any other caret invalidates it. */
   private _pendingStyleAnchor: { node: Node; offset: number } | null = null;
   /** Style captured in beforeinput (delete) — re-anchored after the input event mutates the DOM. */
@@ -1486,6 +1499,11 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     }
     this.hideAnchorBadge();
     this._sectionResizeObserver?.disconnect();
+    const doc = document as Document & { __wysiwygSelListener?: () => void };
+    if (doc.__wysiwygSelListener === this._onDocumentSelectionChange) {
+      document.removeEventListener('selectionchange', this._onDocumentSelectionChange);
+      delete doc.__wysiwygSelListener;
+    }
   }
 
   /**
@@ -1569,12 +1587,18 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
    */
   private setupEventListeners(): void {
     const refs = this.pageEditorRefs?.toArray() ?? [];
-    // Globalne nasłuchiwanie selekcji (idempotentne — flag na document)
-    if (!(document as any).__wysiwygSelListener) {
-      document.addEventListener('selectionchange', () => {
-        this.onSelectionChange();
-      });
-      (document as any).__wysiwygSelListener = true;
+    // Globalne nasłuchiwanie selekcji — JEDEN listener na document, ale zawsze bieżącej
+    // instancji. Dawny flag boolean wiązał `this` pierwszego edytora na zawsze: po nawigacji
+    // w SPA (admin → edytor, inny dokument) nowa instancja nie dostawała selectionchange,
+    // więc toolbar tkwił w fallbacku „pierwszy run dokumentu" (Calibri 28 + bold z tytułu)
+    // niezależnie od tego, gdzie stała karetka (2026-09-27).
+    const doc = document as Document & { __wysiwygSelListener?: () => void };
+    if (doc.__wysiwygSelListener !== this._onDocumentSelectionChange) {
+      if (doc.__wysiwygSelListener) {
+        document.removeEventListener('selectionchange', doc.__wysiwygSelListener);
+      }
+      document.addEventListener('selectionchange', this._onDocumentSelectionChange);
+      doc.__wysiwygSelListener = this._onDocumentSelectionChange;
     }
 
     for (const ref of refs) {
@@ -3150,8 +3174,10 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
 
     const range = sel.getRangeAt(0);
     e.preventDefault();
-    e.clipboardData.setData('text/html', this.buildClipboardHtml(range));
-    e.clipboardData.setData('text/plain', sel.toString());
+    const clip = this.buildClipboardElement(range);
+    e.clipboardData.setData('text/html', clip.outerHTML);
+    // NIE sel.toString(): Chrome dokłada pusty wiersz po każdym <p> z odstępem „po".
+    e.clipboardData.setData('text/plain', clipboardPlainText(clip));
 
     if (cut && !this.readOnly) {
       range.deleteContents();
@@ -3169,9 +3195,14 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
    * pozwala odróżnić wklejkę własną (zaufaną) od zewnętrznej.
    */
   private buildClipboardHtml(range: Range): string {
+    return this.buildClipboardElement(range).outerHTML;
+  }
+
+  private buildClipboardElement(range: Range): HTMLElement {
     const holder = document.createElement('div');
     holder.appendChild(range.cloneContents());
 
+    this.bakeClipboardBlockSpacing(holder, range);
     this.rewrapClipboardOrphans(holder, range);
     this.rewrapInlineFormatting(holder, range);
     this.stripClipboardArtifacts(holder);
@@ -3179,7 +3210,44 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     const wrapper = document.createElement('div');
     wrapper.setAttribute('data-d2-clip', '1');
     while (holder.firstChild) wrapper.appendChild(holder.firstChild);
-    return wrapper.outerHTML;
+    return wrapper;
+  }
+
+  /**
+   * Odstępy akapitów bez inline margin pochodzą z CSS edytora (docDefaults →
+   * --doc-par-margin*). Goły `<p>` w innej aplikacji (Word/Outlook/przeglądarka) dostaje
+   * jej domyślny margines (~1em / „Normal (Web)" 14pt) = „pusta linia" między wierszami.
+   * Zapiekamy efektywny margines z ORYGINAŁU; znacznik `data-d2-baked-margin` pozwala
+   * wklejce własnej go zdjąć (w dokumencie docelowym obowiązują jego docDefaults).
+   */
+  private bakeClipboardBlockSpacing(holder: HTMLElement, range: Range): void {
+    const BLOCKS = 'p,h1,h2,h3,h4,h5,h6,li';
+    const commonNode = range.commonAncestorContainer;
+    const common = commonNode instanceof Element ? commonNode : commonNode.parentElement;
+    if (!common) return;
+    // cloneContents klonuje (w kolejności dokumentu) dokładnie potomków wspólnego przodka
+    // przecinających zakres — przy niezgodności liczności nie zgadujemy par.
+    const originals = Array.from(common.querySelectorAll<HTMLElement>(BLOCKS)).filter(el => range.intersectsNode(el));
+    const clones = Array.from(holder.querySelectorAll<HTMLElement>(BLOCKS));
+    if (originals.length !== clones.length) return;
+    clones.forEach((clone, i) => {
+      const computed = getComputedStyle(originals[i]);
+      let baked = '';
+      if (!clone.style.marginTop) { clone.style.marginTop = computed.marginTop || '0px'; baked += 't'; }
+      if (!clone.style.marginBottom) { clone.style.marginBottom = computed.marginBottom || '0px'; baked += 'b'; }
+      if (baked) clone.setAttribute('data-d2-baked-margin', baked);
+    });
+  }
+
+  /** Wklejka własna: zdejmij marginesy zapieczone wyłącznie dla aplikacji zewnętrznych. */
+  private unbakeClipboardBlockSpacing(root: ParentNode): void {
+    root.querySelectorAll<HTMLElement>('[data-d2-baked-margin]').forEach(el => {
+      const baked = el.getAttribute('data-d2-baked-margin') ?? '';
+      if (baked.includes('t')) el.style.removeProperty('margin-top');
+      if (baked.includes('b')) el.style.removeProperty('margin-bottom');
+      if (!el.getAttribute('style')) el.removeAttribute('style');
+      el.removeAttribute('data-d2-baked-margin');
+    });
   }
 
   /**
@@ -3289,6 +3357,8 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     const internal = tpl.content.querySelector('[data-d2-clip]');
     if (!internal) {
       this.sanitizeExternalClipboardHtml(tpl.content, html);
+    } else {
+      this.unbakeClipboardBlockSpacing(internal);
     }
     // Pas bezpieczeństwa także dla wklejek wewnętrznych (i starych kopii sprzed tej zmiany).
     this.stripClipboardArtifacts(tpl.content);
@@ -4206,6 +4276,9 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
         break;
       case 'insertCheckboxControl':
         this.insertCheckboxControl();
+        break;
+      case 'applyCheckboxMark':
+        this.applyCheckboxMark();
         break;
       case 'numberedList':
       case 'insertOrderedList':
@@ -5784,6 +5857,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     let bulletList = false;
     let numberedList = false;
     let checkboxList = false;
+    let checkboxState: 'checked' | 'unchecked' | null = null;
 
     // Read from the live selection when it exists and is either inside the editor OR there
     // is no mounted editor to fall back to (the latter keeps direct-call unit tests working).
@@ -5858,10 +5932,22 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       const listTag = li?.parentElement?.tagName;
       // Lista pól wyboru podświetla WŁASNY przycisk (nie „Lista punktowana") — jeden aktywny.
       const listEl = li?.parentElement;
-      checkboxList = listEl instanceof HTMLElement && listEl.hasAttribute('data-num-id')
-        && this._checkboxBulletState(listEl) !== null;
+      const checkboxBullet = listEl instanceof HTMLElement && listEl.hasAttribute('data-num-id')
+        ? this._checkboxBulletState(listEl)
+        : null;
+      checkboxList = checkboxBullet !== null;
       bulletList = listTag === 'UL' && !checkboxList;
       numberedList = listTag === 'OL' && !checkboxList;
+
+      // Stan pola, na którym zadziała „Zaznacz / Odznacz pole” — te same reguły co toggleCheckboxBullet:
+      // punkt listy kontrolnej pod karetką, a poza listą pierwszy formant pola wyboru w bieżącym bloku.
+      if (checkboxBullet) {
+        checkboxState = checkboxBullet.checked ? 'checked' : 'unchecked';
+      } else {
+        const block = element.closest('p, li, td, th, h1, h2, h3, h4, h5, h6, div');
+        const box = block?.querySelector<HTMLElement>('.sdt-checkbox') ?? null;
+        if (box) checkboxState = box.getAttribute('data-checked') === '1' ? 'checked' : 'unchecked';
+      }
     }
 
     // Sticky formatting (Problem 10): after deleting the last character of a styled span the
@@ -5895,7 +5981,8 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       alignment,
       bulletList,
       numberedList,
-      checkboxList
+      checkboxList,
+      checkboxState
     };
 
     // Detect a selection that spans more than one font family so the toolbar can
@@ -6356,11 +6443,14 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
    * wydzielone fragmenty o identycznym nadpisaniu są sklejane w jeden kontener — 20
    * odhaczonych punktów to jedna instancja numeracji, nie 20.
    */
-  private _setCheckboxBulletState(li: HTMLLIElement, checked: boolean): void {
+  private _setCheckboxBulletState(li: HTMLLIElement, checked: boolean, force = false): void {
     const container = li.parentElement;
     if (!(container instanceof HTMLElement)) return;
     const state = this._checkboxBulletState(container);
-    if (!state || state.checked === checked) return; // punktor nie jest checkboxem / bez zmiany
+    if (!state) return; // punktor nie jest checkboxem
+    // `force` = zmiana ZNAKU zaznaczenia na już odhaczonym punkcie (stan ten sam, inny glif).
+    if (!force && state.checked === checked) return;
+    if (force && container.getAttribute('data-lvl-text') === (checked ? state.checkedLvlText : state.uncheckedLvlText)) return;
 
     const solo = this._isolateListItem(container, li);
     const targetLvlText = checked ? state.checkedLvlText : state.uncheckedLvlText;
@@ -7051,9 +7141,12 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     box.setAttribute('contenteditable', 'false');
     box.setAttribute('data-sdt-checkbox', '1');
     box.setAttribute('data-checked', checked ? '1' : '0');
-    box.setAttribute('data-checked-glyph', '☒');
+    const mark = this._checkboxMarks.definition();
+    box.setAttribute('data-checked-glyph', mark.glyph);
+    // Jawny wybór znaku — writer buduje z niego w14:checkedState (kod + font), zamiast domyślnej definicji.
+    box.setAttribute('data-checked-mark', mark.id);
     box.setAttribute('data-unchecked-glyph', '☐');
-    box.textContent = checked ? '☒' : '☐';
+    box.textContent = checked ? mark.glyph : '☐';
     return box;
   }
 
@@ -7109,18 +7202,66 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
 
   /** Formanty w zaznaczeniu, a przy kursorze — pierwszy formant bieżącego bloku. */
   private _toggleSdtCheckboxesInRange(editor: HTMLElement, range: Range): boolean {
-    let boxes: HTMLElement[];
+    const boxes = this._sdtCheckboxesInRange(editor, range);
+    boxes.forEach(b => this._toggleSdtCheckbox(b));
+    return boxes.length > 0;
+  }
+
+  private _sdtCheckboxesInRange(editor: HTMLElement, range: Range): HTMLElement[] {
     if (range.collapsed) {
       const at = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
       const block = at?.closest('p, li, td, th, h1, h2, h3, h4, h5, h6, div');
       const first = block && editor.contains(block) ? block.querySelector<HTMLElement>('.sdt-checkbox') : null;
-      boxes = first ? [first] : [];
-    } else {
-      boxes = Array.from(editor.querySelectorAll<HTMLElement>('.sdt-checkbox'))
-        .filter(b => range.intersectsNode(b));
+      return first ? [first] : [];
     }
-    boxes.forEach(b => this._toggleSdtCheckbox(b));
-    return boxes.length > 0;
+    return Array.from(editor.querySelectorAll<HTMLElement>('.sdt-checkbox'))
+      .filter(b => range.intersectsNode(b));
+  }
+
+  /**
+   * Stosuje WYBRANY znak zaznaczenia (menu „Pola wyboru" → „Znak zaznaczenia") do pól pod kursorem / w zaznaczeniu:
+   * odhaczone punkty listy kontrolnej dostają nowy punktor, a pojedyncze pola nową definicję stanu „zaznaczone"
+   * (także puste — po kliknięciu pokażą wybrany znak). Pola poza zaznaczeniem zostają bez zmian; nowy wybór
+   * obowiązuje dla każdego kolejnego odhaczenia i wstawienia.
+   */
+  applyCheckboxMark(): void {
+    if (this.readOnly) return;
+    const editor = this.getActiveEditor();
+    if (!editor) return;
+
+    const sel = window.getSelection();
+    const range = sel && sel.rangeCount > 0 && this.isSelectionInEditor(sel)
+      ? sel.getRangeAt(0)
+      : this.savedSelection;
+    if (!range) return;
+
+    const mark = this._checkboxMarks.definition();
+    let changed = false;
+
+    for (const box of this._sdtCheckboxesInRange(editor, range)) {
+      if (box.getAttribute('data-checked-mark') === mark.id && box.getAttribute('data-checked-glyph') === mark.glyph) continue;
+      box.setAttribute('data-checked-glyph', mark.glyph);
+      box.setAttribute('data-checked-mark', mark.id);
+      if (box.getAttribute('data-checked') === '1') box.textContent = mark.glyph;
+      changed = true;
+    }
+
+    const items = this._checkboxItemsInRange(editor, range)
+      .filter(li => this._checkboxBulletState(li.parentElement as HTMLElement)?.checked === true);
+    const before = items.map(li => li.parentElement?.getAttribute('data-lvl-text'));
+    items.forEach(li => this._setCheckboxBulletState(li, true, true));
+    if (items.some((li, index) => li.parentElement?.getAttribute('data-lvl-text') !== before[index])) {
+      changed = true;
+      // Kursor z powrotem do punktu (przenosiny li unieważniają selekcję).
+      const caret = document.createRange();
+      caret.selectNodeContents(items[items.length - 1]);
+      caret.collapse(false);
+      sel?.removeAllRanges();
+      sel?.addRange(caret);
+      this.savedSelection = caret.cloneRange();
+    }
+
+    if (changed) this.onContentChange();
   }
 
   /**
@@ -7269,7 +7410,10 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
 
     return {
       checked: isChecked,
-      checkedLvlText: isPua ? String.fromCharCode(0xf0fe) : String.fromCharCode(0x2611),
+      // Znak zaznaczenia z wyboru użytkownika (domyślnie krzyżyk), w kodowaniu źródła listy.
+      checkedLvlText: isPua
+        ? String.fromCharCode(0xf000 | this._checkboxMarks.definition().wingdingsCode)
+        : this._checkboxMarks.definition().glyph,
       uncheckedLvlText: isUnchecked
         ? lvlText
         : storedUnchecked ?? (isPua ? String.fromCharCode(0xf0a8) : String.fromCharCode(0x2610)),

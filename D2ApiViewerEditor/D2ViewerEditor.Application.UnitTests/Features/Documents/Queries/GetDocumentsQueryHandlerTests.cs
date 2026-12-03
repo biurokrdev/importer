@@ -1,6 +1,7 @@
 using D2ViewerEditor.Application.Features.Documents.Queries.GetDocuments;
 using D2ViewerEditor.Domain.Entities;
 using D2ViewerEditor.Domain.Interfaces;
+using D2ViewerEditor.Domain.Models;
 using FluentAssertions;
 using NSubstitute;
 using NUnit.Framework;
@@ -22,31 +23,61 @@ public class GetDocumentsQueryHandlerTests
         _handler = new GetDocumentsQueryHandler(_repo);
     }
 
+    private static DocumentListEntry Entry(Guid? activeVersionId = null, int? activeVersionNumber = null, string? lastModifiedBy = null) =>
+        new(Guid.NewGuid(), "raport.docx", DocxMime, DateTime.UtcNow, DocumentStatus.Editing, lastModifiedBy, activeVersionId, activeVersionNumber);
+
     [Test]
-    public async Task Handle_MapsDocumentsToDtos_WithActiveVersion()
+    public async Task Handle_MapsEntriesToDtos_WithActiveVersion()
     {
-        var doc = new Document(Guid.NewGuid(), "raport.docx", DocxMime, "User", null);
-        doc.AddVersion(Guid.NewGuid(), "documents/v1", 100, "User");
-        var v2 = doc.AddVersion(Guid.NewGuid(), "documents/v2", 120, "User"); // aktywna = ostatnia
-        _repo.GetAllAsync(0, 200, Arg.Any<CancellationToken>()).Returns(new List<Document> { doc });
+        var versionId = Guid.NewGuid();
+        var entry = Entry(versionId, 2, "ACME-42");
+        _repo.ListAsync(Arg.Any<CancellationToken>()).Returns(new List<DocumentListEntry> { entry });
 
         var result = await _handler.Handle(new GetDocumentsQuery(), CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
         var dto = result.Value!.Single();
-        dto.MasterId.Should().Be(doc.Id);
+        dto.MasterId.Should().Be(entry.Id);
         dto.Name.Should().Be("raport.docx");
         dto.MimeType.Should().Be(DocxMime);
-        dto.ActiveVersionId.Should().Be(v2.Id);
+        dto.CreatedAt.Should().Be(entry.CreatedAt);
+        dto.ActiveVersionId.Should().Be(versionId);
         dto.VersionNumber.Should().Be(2);
-        dto.Status.Should().Be(doc.Status.ToString());
+        dto.Status.Should().Be("Editing");
+        dto.LastModifiedBy.Should().Be("ACME-42");
+    }
+
+    [Test]
+    public async Task Handle_EntryWithoutActiveVersion_MapsToEmptyGuidAndZero()
+    {
+        _repo.ListAsync(Arg.Any<CancellationToken>()).Returns(new List<DocumentListEntry> { Entry() });
+
+        var result = await _handler.Handle(new GetDocumentsQuery(), CancellationToken.None);
+
+        var dto = result.Value!.Single();
+        dto.ActiveVersionId.Should().Be(Guid.Empty);
+        dto.VersionNumber.Should().Be(0);
+        dto.LastModifiedBy.Should().BeNull();
+    }
+
+    [Test]
+    public async Task Handle_ReturnsEveryEntry_WithoutTruncation()
+    {
+        // Regresja: dawny limit `take = 200` obcinał listę admina do 20 stron po 10 wierszy.
+        var entries = Enumerable.Range(0, 1234).Select(_ => Entry()).ToList();
+        _repo.ListAsync(Arg.Any<CancellationToken>()).Returns(entries);
+
+        var result = await _handler.Handle(new GetDocumentsQuery(), CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value!.Should().HaveCount(1234);
+        result.Value.Select(d => d.MasterId).Should().Equal(entries.Select(e => e.Id));
     }
 
     [Test]
     public async Task Handle_NoDocuments_ReturnsEmptyList()
     {
-        _repo.GetAllAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(new List<Document>());
+        _repo.ListAsync(Arg.Any<CancellationToken>()).Returns(new List<DocumentListEntry>());
 
         var result = await _handler.Handle(new GetDocumentsQuery(), CancellationToken.None);
 
@@ -57,8 +88,8 @@ public class GetDocumentsQueryHandlerTests
     [Test]
     public async Task Handle_RepositoryThrows_ReturnsFailure()
     {
-        _repo.GetAllAsync(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns<IReadOnlyList<Document>>(_ => throw new Exception("db down"));
+        _repo.ListAsync(Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<DocumentListEntry>>(_ => throw new Exception("db down"));
 
         var result = await _handler.Handle(new GetDocumentsQuery(), CancellationToken.None);
 

@@ -13,6 +13,7 @@ import {
 import { FormsModule } from '@angular/forms';
 import { EditorCommand, EditorState, HeadingLevel, DocumentStyle } from '../../models/document.model';
 import { FontProviderService } from '../../services/font-provider.service';
+import { CheckboxMark, CheckboxMarkService } from '../../services/checkbox-mark.service';
 
 /** Domyślne style Word */
 const DEFAULT_WORD_STYLES: DocumentStyle[] = [
@@ -142,6 +143,7 @@ const DEFAULT_WORD_STYLES: DocumentStyle[] = [
 })
 export class EditorToolbarComponent {
   private readonly fontProvider = inject(FontProviderService);
+  private readonly checkboxMarks = inject(CheckboxMarkService);
   private _editorState: EditorState | null = null;
 
   @HostListener('document:click', ['$event'])
@@ -463,8 +465,16 @@ export class EditorToolbarComponent {
     this.command.emit({ command: cmd, value });
   }
 
-  /** Menu „Pola wyboru" (lista ☐ / formant zawartości / zaznacz-odznacz). */
+  /**
+   * Menu „Pola wyboru": sekcja „Wstaw” (lista kontrolna / pojedyncze pole) i sekcja „Pole pod kursorem”
+   * (zaznacz / odznacz — etykieta i dostępność wynikają ze stanu pola pod karetką).
+   */
   readonly showCheckboxMenu = signal(false);
+
+  /** Stan pola, na którym zadziała przełączenie; null = pod kursorem nie ma pola wyboru. */
+  checkboxState(): 'checked' | 'unchecked' | null {
+    return this.editorState?.currentFormatting?.checkboxState ?? null;
+  }
 
   toggleCheckboxMenu(): void {
     this.showStyleDropdown.set(false);
@@ -474,6 +484,20 @@ export class EditorToolbarComponent {
   runCheckboxCommand(cmd: 'checkboxList' | 'insertCheckboxControl' | 'toggleCheckboxBullet'): void {
     this.showCheckboxMenu.set(false);
     this.executeCommand(cmd);
+  }
+
+  /** Znaki zaznaczenia do wyboru (krzyżyk domyślnie) i aktualny wybór — wspólne z edytorem. */
+  readonly checkboxMarkOptions = this.checkboxMarks.marks;
+  readonly checkboxMark = this.checkboxMarks.mark;
+  readonly checkboxMarkGlyph = computed(() => this.checkboxMarks.definition().glyph);
+
+  /**
+   * Wybór znaku: zapamiętany dla kolejnych odhaczeń i wstawień, a pola pod kursorem / w zaznaczeniu
+   * dostają go od razu (edytor: applyCheckboxMark). Menu zostaje otwarte — widać, co jest wybrane.
+   */
+  selectCheckboxMark(mark: CheckboxMark): void {
+    this.checkboxMarks.set(mark);
+    this.executeCommand('applyCheckboxMark');
   }
 
   /**

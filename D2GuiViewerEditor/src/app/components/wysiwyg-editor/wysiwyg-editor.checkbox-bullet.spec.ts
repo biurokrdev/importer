@@ -1,9 +1,11 @@
 import { TestBed, ComponentFixture } from '@angular/core/testing';
 import { WysiwygEditorComponent } from './wysiwyg-editor';
 import { ensureBulletMarkers, bulletGlyphFromContract } from '../../core/utils/list-label.util';
+import { CheckboxMarkService } from '../../services/checkbox-mark.service';
 
 const PUA_UNCHECKED = String.fromCharCode(0xf071); // Wingdings „q" = ❑ (pusty checkbox Worda)
-const PUA_CHECKED = String.fromCharCode(0xf0fe);   // Wingdings „þ" = ☑
+const PUA_CHECKED = String.fromCharCode(0xf0fd);   // Wingdings „ý" = ☒ (domyślny znak zaznaczenia)
+const PUA_CHECKED_TICKBOX = String.fromCharCode(0xf0fe); // Wingdings „þ" = ☑
 
 /**
  * Punktory-checkboxy (zgłoszenie: „nie ma możliwości zmiany punktora z pustego na odhaczony"):
@@ -20,6 +22,7 @@ describe('WysiwygEditorComponent — punktory-checkboxy', () => {
   let editor: HTMLDivElement;
 
   beforeEach(async () => {
+    localStorage.removeItem('d2.editor.checkboxMark');
     await TestBed.configureTestingModule({ imports: [WysiwygEditorComponent] }).compileComponents();
     fixture = TestBed.createComponent(WysiwygEditorComponent);
     component = fixture.componentInstance;
@@ -68,7 +71,7 @@ describe('WysiwygEditorComponent — punktory-checkboxy', () => {
     expect(solo.getAttribute('data-lvl-override')).toBe('1');
     expect(solo.getAttribute('data-bullet-font')).toBe('Wingdings');
     expect(solo.getAttribute('data-num-id')).not.toBe('5');
-    expect(editor.querySelector('#b .list-marker')!.textContent).toBe('☑');
+    expect(editor.querySelector('#b .list-marker')!.textContent).toBe('☒');
 
     // Głowa i ogon: oryginalna definicja i tożsamość (ogon skleja się z głową w zapisie).
     const head = editor.querySelector('#a')!.parentElement!;
@@ -141,7 +144,7 @@ describe('WysiwygEditorComponent — punktory-checkboxy', () => {
     const ev = click(editor.querySelector('#c .list-marker')!);
 
     expect(ev.defaultPrevented).toBe(true);
-    expect(editor.querySelector('#c .list-marker')!.textContent).toBe('☑');
+    expect(editor.querySelector('#c .list-marker')!.textContent).toBe('☒');
     expect(editor.querySelector('#a .list-marker')!.textContent).toBe('❑');
   });
 
@@ -243,7 +246,7 @@ describe('WysiwygEditorComponent — punktory-checkboxy', () => {
     expect(freshList).not.toBe(editor.querySelector('#c')!.parentElement);
     expect(freshList.getAttribute('data-lvl-text')).toBe(PUA_UNCHECKED);
     expect(editor.querySelector('#d .list-marker')!.textContent).toBe('❑');
-    expect(editor.querySelector('#c .list-marker')!.textContent).toBe('☑');
+    expect(editor.querySelector('#c .list-marker')!.textContent).toBe('☒');
   });
 
   // ---------- poziomy listy (Tab / Shift+Tab / przyciski wcięć) ----------
@@ -334,7 +337,7 @@ describe('WysiwygEditorComponent — punktory-checkboxy', () => {
     const nested = editor.querySelector('#b')!.parentElement!;
     expect(nested.getAttribute('data-ilvl')).toBe('1');
     expect(nested.getAttribute('data-lvl-override')).toBe('1');
-    expect(editor.querySelector('#b .list-marker')!.textContent).toBe('☑');
+    expect(editor.querySelector('#b .list-marker')!.textContent).toBe('☒');
 
     caretAtItemStart('a');
     (component as any)._handleChecklistTab(true);
@@ -567,6 +570,92 @@ describe('WysiwygEditorComponent — punktory-checkboxy', () => {
     expect(sel.getRangeAt(0).startContainer.nodeType).toBe(Node.TEXT_NODE);
   });
 
+  it('raportuje stan pola pod karetką dla toolbara: punkt listy, formant w akapicie, brak pola', () => {
+    // jsdom nie implementuje queryCommandState — ścieżka selekcji updateFormattingState musi przeżyć.
+    if (typeof (document as any).queryCommandState !== 'function') {
+      (document as any).queryCommandState = () => false;
+    }
+    const state = (): { list: boolean | undefined; box: string | null | undefined } => {
+      (component as any).updateFormattingState();
+      const formatting = component.editorState().currentFormatting;
+      return { list: formatting.checkboxList, box: formatting.checkboxState };
+    };
+
+    checkboxList();
+    caretInLi('b');
+    expect(state()).toEqual({ list: true, box: 'unchecked' });
+
+    component.toggleCheckboxBullet();
+    caretInLi('b');
+    expect(state()).toEqual({ list: true, box: 'checked' });
+    caretInLi('a');
+    expect(state()).toEqual({ list: true, box: 'unchecked' });
+
+    editor.innerHTML =
+      '<p id="p"><span class="sdt-inline sdt-checkbox" data-sdt-checkbox="1" data-checked="1" contenteditable="false">☒</span> Zgoda</p>' +
+      '<p id="q">Bez pola</p>';
+    caretInLi('p');
+    expect(state()).toEqual({ list: false, box: 'checked' });
+    caretInLi('q');
+    expect(state()).toEqual({ list: false, box: null });
+  });
+
+  it('znak zaznaczenia: domyślnie krzyżyk, wybór ptaszka obowiązuje dla kolejnych odhaczeń i pól pod kursorem', () => {
+    const marks = TestBed.inject(CheckboxMarkService);
+    expect(marks.mark()).toBe('cross');
+
+    checkboxList();
+    caretInLi('a');
+    component.toggleCheckboxBullet();
+    expect(editor.querySelector('#a')!.parentElement!.getAttribute('data-lvl-text')).toBe(PUA_CHECKED);
+    expect(editor.querySelector('#a .list-marker')!.textContent).toBe('☒');
+
+    // Zmiana znaku: odhaczony punkt pod kursorem dostaje go od razu, pusty punkt zostaje pusty.
+    marks.set('check');
+    caretInLi('a');
+    component.applyCheckboxMark();
+    expect(editor.querySelector('#a')!.parentElement!.getAttribute('data-lvl-text')).toBe(PUA_CHECKED_TICKBOX);
+    expect(editor.querySelector('#a .list-marker')!.textContent).toBe('☑');
+    expect(editor.querySelector('#b .list-marker')!.textContent).toBe('❑');
+
+    // Kolejne odhaczenie używa wybranego znaku; odznaczenie wraca do pustego znaku listy.
+    caretInLi('c');
+    component.toggleCheckboxBullet();
+    expect(editor.querySelector('#c .list-marker')!.textContent).toBe('☑');
+    caretInLi('c');
+    component.toggleCheckboxBullet();
+    expect(editor.querySelector('#c .list-marker')!.textContent).toBe('❑');
+    expect(localStorage.getItem('d2.editor.checkboxMark')).toBe('check');
+  });
+
+  it('znak zaznaczenia w pojedynczym polu: nowe pole niesie wybór, zmiana znaku przestawia pole pod kursorem', () => {
+    const marks = TestBed.inject(CheckboxMarkService);
+    marks.set('tick');
+
+    const created = (component as any)._createSdtCheckbox(true) as HTMLElement;
+    expect(created.getAttribute('data-checked-mark')).toBe('tick');
+    expect(created.getAttribute('data-checked-glyph')).toBe('✔');
+    expect(created.textContent).toBe('✔');
+
+    editor.innerHTML =
+      '<p id="p"><span class="sdt-inline sdt-checkbox" data-sdt-checkbox="1" data-checked="1" data-checked-glyph="☑"'
+      + ' data-unchecked-glyph="☐" contenteditable="false">☑</span> Zgoda</p>'
+      + '<p id="q"><span class="sdt-inline sdt-checkbox" data-sdt-checkbox="1" data-checked="0" data-checked-glyph="☑"'
+      + ' data-unchecked-glyph="☐" contenteditable="false">☐</span> Inna zgoda</p>';
+
+    marks.set('cross');
+    caretInLi('p');
+    component.applyCheckboxMark();
+
+    const first = editor.querySelector('#p .sdt-checkbox')!;
+    expect(first.getAttribute('data-checked-mark')).toBe('cross');
+    expect(first.textContent).toBe('☒');
+    // Pole w innym akapicie (poza kursorem) zostaje przy definicji z dokumentu.
+    const second = editor.querySelector('#q .sdt-checkbox')!;
+    expect(second.hasAttribute('data-checked-mark')).toBe(false);
+    expect(second.getAttribute('data-checked-glyph')).toBe('☑');
+  });
+
   it('ensureBulletMarkers syntetyzuje marker z kontraktu, gdy nie ma wzorca w kontenerze', () => {
     editor.innerHTML =
       `<ul data-num-id="5" data-ilvl="0" data-num-fmt="bullet"` +
@@ -582,7 +671,8 @@ describe('WysiwygEditorComponent — punktory-checkboxy', () => {
   });
 
   it('bulletGlyphFromContract mapuje PUA bez fontu i glify wprost', () => {
-    expect(bulletGlyphFromContract(PUA_CHECKED, null)).toBe('☑');
+    expect(bulletGlyphFromContract(PUA_CHECKED, null)).toBe('☒');
+    expect(bulletGlyphFromContract(PUA_CHECKED_TICKBOX, null)).toBe('☑');
     expect(bulletGlyphFromContract(String.fromCharCode(0xf0a8), 'Wingdings')).toBe('☐');
     expect(bulletGlyphFromContract('▪', 'Arial')).toBe('▪');
     // nieznany kod PUA — bezpieczna kropka zamiast pustki

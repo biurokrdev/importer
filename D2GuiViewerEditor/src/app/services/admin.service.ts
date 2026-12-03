@@ -45,6 +45,7 @@ export class AdminService {
   private readonly http = inject(HttpClient);
   private readonly apiUrl = `${environment.apiUrl}/documentstorage`;
 
+  /** KOMPLET dokumentów (backend bez limitu; wiersz = tylko kolumny gridu, wersje doładowywane po rozwinięciu). */
   getAllDocuments(): Observable<DocumentListItem[]> {
     return this.http.get<DocumentListItem[]>(`${this.apiUrl}`);
   }

@@ -1,5 +1,6 @@
 using D2ViewerEditor.Domain.Entities;
 using D2ViewerEditor.Domain.Interfaces;
+using D2ViewerEditor.Domain.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace D2ViewerEditor.Infrastructure.Persistence.Repositories;
@@ -30,15 +31,32 @@ public class DocumentRepository : IDocumentRepository
             .FirstOrDefaultAsync(d => d.Id == id && !d.IsDeleted, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<Document>> GetAllAsync(int skip = 0, int take = 50, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Projekcja do kolumn gridu: jedno zapytanie SQL z podzapytaniem o aktywną wersję
+    /// (pokryte unikalnym indeksem częściowym <c>idx_document_versions_unique_active</c>).
+    /// Kolumna <c>metadata</c> nie jest czytana; bez LIMIT — grid pokazuje komplet.
+    /// </summary>
+    public async Task<IReadOnlyList<DocumentListEntry>> ListAsync(CancellationToken cancellationToken = default)
     {
-        return await _context.Documents
+        return await BuildListQuery(_context).ToListAsync(cancellationToken);
+    }
+
+    /// <summary>Zapytanie listy admina (wydzielone, aby test mógł sprawdzić wygenerowany SQL bez bazy).</summary>
+    internal static IQueryable<DocumentListEntry> BuildListQuery(DocumentDbContext context)
+    {
+        return context.Documents
             .AsNoTracking()
             .Where(d => !d.IsDeleted)
             .OrderByDescending(d => d.CreatedAt)
-            .Skip(skip)
-            .Take(take)
-            .ToListAsync(cancellationToken);
+            .Select(d => new DocumentListEntry(
+                d.Id,
+                d.Name,
+                d.MimeType,
+                d.CreatedAt,
+                d.Status,
+                d.LastModifiedBy,
+                d.Versions.Where(v => v.IsActive).Select(v => (Guid?)v.Id).FirstOrDefault(),
+                d.Versions.Where(v => v.IsActive).Select(v => (int?)v.VersionNumber).FirstOrDefault()));
     }
 
     public async Task AddAsync(Document document, CancellationToken cancellationToken = default)

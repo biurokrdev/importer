@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 COPY D2ApiViewerEditor/D2ViewerEditor.sln ./
@@ -15,7 +15,7 @@ RUN dotnet publish D2ViewerEditor.Api/D2ViewerEditor.Api.csproj \
     -o /app/publish \
     --no-restore
 
-FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 
 # LibreOffice headless — używany do rasteryzacji EMF/WMF (vector Windows metafiles)
@@ -23,6 +23,7 @@ WORKDIR /app
 # się w przeglądarce. Instalujemy tylko core + draw (minimalny zestaw do --convert-to).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
+        adduser \
         libreoffice-core \
         libreoffice-draw \
         fonts-dejavu \
@@ -31,6 +32,7 @@ RUN apt-get update \
 # Wskaż binarkę LibreOffice dla aplikacji (omija narzut probe'owania PATH).
 ENV SOFFICE_BIN=/usr/bin/soffice
 
+# Obraz aspnet:10.0 bazuje na Ubuntu 24.04, gdzie adduser/addgroup nie są preinstalowane (pakiet `adduser` wyżej).
 RUN addgroup --system appgroup && adduser --system --ingroup appgroup appuser
 USER appuser
 

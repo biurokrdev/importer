@@ -26,13 +26,12 @@ public interface IDocumentDeliveryRepository
     Task<IReadOnlyList<DocumentDelivery>> ClaimDueBatchAsync(
         int batchSize, TimeSpan lease, string workerId, CancellationToken cancellationToken = default);
 
-    /// <summary>Lista zadań w danym statusie (monitoring / panel admina).</summary>
+    /// <summary>Lista zadań w danym statusie (monitoring / panel admina) — komplet, najnowsze pierwsze, bez limitu.</summary>
     Task<IReadOnlyList<DocumentDelivery>> GetByStatusAsync(
-        DeliveryStatus status, int skip, int take, CancellationToken cancellationToken = default);
+        DeliveryStatus status, CancellationToken cancellationToken = default);
 
-    /// <summary>Lista WSZYSTKICH zadań niezależnie od statusu (panel admina — filtr „wszystkie").</summary>
-    Task<IReadOnlyList<DocumentDelivery>> GetAllAsync(
-        int skip, int take, CancellationToken cancellationToken = default);
+    /// <summary>Lista WSZYSTKICH zadań niezależnie od statusu (panel admina — filtr „wszystkie") — komplet, bez limitu.</summary>
+    Task<IReadOnlyList<DocumentDelivery>> GetAllAsync(CancellationToken cancellationToken = default);
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }

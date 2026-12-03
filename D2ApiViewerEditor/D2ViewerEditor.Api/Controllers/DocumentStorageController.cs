@@ -42,10 +42,9 @@ public class DocumentStorageController : BaseApiController
     [HttpGet]
     [Authorize(Policy = AuthorizationPolicies.RequireAppAdmin)]
     [ProducesResponseType(typeof(List<DocumentListItemDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetDocuments([FromQuery] int skip = 0, [FromQuery] int take = 200)
+    public async Task<IActionResult> GetDocuments()
     {
-        var query = new GetDocumentsQuery(skip, take);
-        var result = await Mediator.Send(query);
+        var result = await Mediator.Send(new GetDocumentsQuery());
 
         return result.IsSuccess
             ? Ok(result.Value)
@@ -452,19 +451,16 @@ public class DocumentStorageController : BaseApiController
     }
 
     /// <summary>
-    /// Lista zadań wysyłki (monitoring / panel admina). Domyślnie zwraca WSZYSTKIE statusy.
+    /// Lista zadań wysyłki (monitoring / panel admina). Domyślnie zwraca WSZYSTKIE statusy; bez limitu liczności.
     /// </summary>
     /// <param name="status">Pusty / "all" = wszystkie. Albo: Pending | Sending | RetryScheduled | Sent | FailedPermanently | DeadLettered</param>
-    /// <param name="skip">Offset paginacji</param>
-    /// <param name="take">Rozmiar strony</param>
     [HttpGet("deliveries")]
     [Authorize(Policy = AuthorizationPolicies.RequireAppAdmin)]
     [ProducesResponseType(typeof(IReadOnlyList<DeliveryListItemDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> GetDeliveries(
-        [FromQuery] string status = "", [FromQuery] int skip = 0, [FromQuery] int take = 100)
+    public async Task<IActionResult> GetDeliveries([FromQuery] string status = "")
     {
-        var result = await Mediator.Send(new GetDeliveriesByStatusQuery(status, skip, take));
+        var result = await Mediator.Send(new GetDeliveriesByStatusQuery(status));
 
         return result.IsSuccess
             ? Ok(result.Value)

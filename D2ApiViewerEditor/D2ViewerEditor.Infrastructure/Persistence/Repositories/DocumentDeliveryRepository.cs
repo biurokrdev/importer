@@ -73,27 +73,28 @@ public class DocumentDeliveryRepository : IDocumentDeliveryRepository
             .ToListAsync(cancellationToken);
     }
 
+    // Listy admina: bez OFFSET/LIMIT — grid stronicuje lokalnie. Sortowanie pokryte indeksami
+    // ix_document_deliveries_created_at / ix_document_deliveries_status_created_at (SQL 012).
     public async Task<IReadOnlyList<DocumentDelivery>> GetByStatusAsync(
-        DeliveryStatus status, int skip, int take, CancellationToken cancellationToken = default)
+        DeliveryStatus status, CancellationToken cancellationToken = default)
     {
-        return await _context.DocumentDeliveries
-            .AsNoTracking()
-            .Where(d => d.Status == status)
-            .OrderByDescending(d => d.CreatedAt)
-            .Skip(skip)
-            .Take(take)
-            .ToListAsync(cancellationToken);
+        return await BuildListQuery(_context, status).ToListAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<DocumentDelivery>> GetAllAsync(
-        int skip, int take, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<DocumentDelivery>> GetAllAsync(CancellationToken cancellationToken = default)
     {
-        return await _context.DocumentDeliveries
-            .AsNoTracking()
-            .OrderByDescending(d => d.CreatedAt)
-            .Skip(skip)
-            .Take(take)
-            .ToListAsync(cancellationToken);
+        return await BuildListQuery(_context, status: null).ToListAsync(cancellationToken);
+    }
+
+    /// <summary>Zapytanie listy admina (wydzielone, aby test mógł sprawdzić wygenerowany SQL bez bazy).</summary>
+    internal static IQueryable<DocumentDelivery> BuildListQuery(DocumentDbContext context, DeliveryStatus? status)
+    {
+        IQueryable<DocumentDelivery> query = context.DocumentDeliveries.AsNoTracking();
+        if (status is not null)
+        {
+            query = query.Where(d => d.Status == status.Value);
+        }
+        return query.OrderByDescending(d => d.CreatedAt);
     }
 
     public async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)

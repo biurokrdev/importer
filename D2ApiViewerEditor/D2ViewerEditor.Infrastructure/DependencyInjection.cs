@@ -1,9 +1,11 @@
-﻿using D2ViewerEditor.Domain.Interfaces;
+using D2ViewerEditor.Domain.Interfaces;
 using D2ViewerEditor.Infrastructure.Persistence;
 using D2ViewerEditor.Infrastructure.Persistence.Repositories;
 using D2ViewerEditor.Infrastructure.Services;
 using D2ViewerEditor.Infrastructure.Services.Delivery;
 using D2ViewerEditor.Infrastructure.Services.PdfConversion;
+using D2ViewerEditor.Infrastructure.Services.DocumentCompare;
+using D2ViewerEditor.Infrastructure.Services.DocumentHealth;
 using D2ViewerEditor.Infrastructure.Services.StructureInspection;
 using Google.Apis.Auth.OAuth2;
 using Google.Cloud.Storage.V1;
@@ -36,6 +38,10 @@ public static class DependencyInjection
         services.AddSingleton<IDocxToPdfConversionService, MockDocxToPdfConversionService>();
 
         services.AddStructureInspection(configuration);
+        // Diagnostyka „Kondycja dokumentu" (uszkodzenia + blokery konwersji PDF) — współdzieli analizator OPC z walidatorem.
+        services.AddDocumentHealth(configuration);
+        // „Porównanie dokumentów" — literalny diff dwóch pakietów DOCX (korzysta z czytnika kontenera diagnostyki).
+        services.AddDocumentCompare(configuration);
 
         // Database
         var connectionString = configuration.GetConnectionString("DefaultConnection");

@@ -8,8 +8,9 @@ namespace D2ViewerEditor.Application.Features.Documents.Queries.GetDeliveriesByS
 /// <summary>
 /// Lista zadań wysyłki (monitoring / panel admina). `Status` puste/null lub "all"
 /// (case-insensitive) = wszystkie statusy; w przeciwnym razie filtr po konkretnym statusie.
+/// Zwraca KOMPLET pasujących zadań (bez limitu) — grid stronicuje lokalnie.
 /// </summary>
-public record GetDeliveriesByStatusQuery(string? Status = null, int Skip = 0, int Take = 100)
+public record GetDeliveriesByStatusQuery(string? Status = null)
     : IRequest<Result<IReadOnlyList<DeliveryListItemDto>>>;
 
 public record DeliveryListItemDto(
@@ -48,13 +49,11 @@ public class GetDeliveriesByStatusQueryHandler
         IReadOnlyList<DocumentDelivery> items;
         if (allStatuses)
         {
-            items = await _deliveryRepository.GetAllAsync(
-                request.Skip, request.Take, cancellationToken);
+            items = await _deliveryRepository.GetAllAsync(cancellationToken);
         }
         else if (Enum.TryParse<DeliveryStatus>(raw, ignoreCase: true, out var status))
         {
-            items = await _deliveryRepository.GetByStatusAsync(
-                status, request.Skip, request.Take, cancellationToken);
+            items = await _deliveryRepository.GetByStatusAsync(status, cancellationToken);
         }
         else
         {

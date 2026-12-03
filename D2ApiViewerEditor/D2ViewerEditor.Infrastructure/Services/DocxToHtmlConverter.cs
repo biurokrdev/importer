@@ -1896,6 +1896,10 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
                 if (!string.IsNullOrEmpty(styleId))
                     itemAttrs += $" data-style-id=\"{System.Net.WebUtility.HtmlEncode(styleId)}\"";
 
+                // Pełny znak końca akapitu (fonty motywu, lang, szCs…) — data-mark-color/size zostają
+                // jako kontrakt GUI, writer nakłada je na odtworzony rPr.
+                itemAttrs += BuildParagraphMarkAttribute(p.ParagraphProperties);
+
                 // Tab stops round-trip exactly like the <p> path (data-tab-stops → w:tabs).
                 var itemTabStops = GetEffectiveTabStops(p.ParagraphProperties);
                 if (itemTabStops.Count > 0)
@@ -3017,8 +3021,10 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
             && !string.Equals(styleId, _defaultParagraphStyleId, StringComparison.OrdinalIgnoreCase)
             && !string.Equals(styleId, "Normal", StringComparison.OrdinalIgnoreCase)
             && _rawStyles.ContainsKey(styleId);
+        // Nagłówki ZAWSZE niosą oryginalny identyfikator (np. „Nagwek1") — writer wpisuje go w w:pStyle
+        // zamiast „Heading1", którego w zachowanym styles.xml nie ma (porównanie v1↔v2, 2026-09-27).
         var dataStyleAttr = !string.IsNullOrEmpty(styleId)
-            && (docClass != null || IsTocParagraphStyleId(styleId) || isNamedNonDefaultStyle)
+            && (docClass != null || IsTocParagraphStyleId(styleId) || isNamedNonDefaultStyle || headingLevel > 0)
             ? $" data-style-id=\"{System.Net.WebUtility.HtmlEncode(styleId)}\""
             : string.Empty;
 
@@ -3035,7 +3041,7 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
         }
         else
         {
-            html.Append($"<{tag}{classAttr}{dataStyleAttr}{tabStopsAttr} style=\"{cssStyle}\">");
+            html.Append($"<{tag}{classAttr}{dataStyleAttr}{tabStopsAttr}{BuildParagraphDataAttributes(paraProps)} style=\"{cssStyle}\">");
         }
 
         var prevFlexTabs = _flexTabs;
@@ -4852,7 +4858,7 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
                 @"(?:vertical-align:\s*(?:super|sub)|font-size:\s*smaller)\s*;?", "");
 
         var prefix = new StringBuilder();
-        prefix.Append($"<span style=\"{wrapperCss}\">");
+        prefix.Append($"<span{BuildRunDataAttributes(runProps)} style=\"{wrapperCss}\">");
         if (needsBold) prefix.Append("<strong>");
         if (needsItalic) prefix.Append("<em>");
         if (needsUnderline) prefix.Append("<u>");
@@ -6915,6 +6921,16 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
         var css = new StringBuilder();
         var inv = System.Globalization.CultureInfo.InvariantCulture;
 
+        // JAWNE wyłączenie pogrubienia/kursywy (<w:b w:val="0"/>, <w:i w:val="0"/>) — nadpisuje bold/italic ze stylu
+        // (np. wiersz nagłówkowy stylu tabeli). Bez tego znikało w round-tripie (dokument_tabele: 146× w:b val=0),
+        // a tekst w stylu pogrubionym wracał pogrubiony. Writer odtwarza to z font-weight/font-style:normal.
+        var boldOff = props.Elements<Bold>().FirstOrDefault();
+        if (boldOff?.Val != null && !boldOff.Val.Value)
+            css.Append("font-weight:normal;");
+        var italicOff = props.Elements<Italic>().FirstOrDefault();
+        if (italicOff?.Val != null && !italicOff.Val.Value)
+            css.Append("font-style:normal;");
+
         // Rozmiar czcionki
         var fontSize = props.Descendants<FontSize>().FirstOrDefault();
         if (fontSize?.Val != null &&
@@ -7122,6 +7138,83 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
         if (f.Contains("courier") || f.Contains("consolas") || f.Contains("mono"))
             return "monospace";
         return "sans-serif";
+    }
+
+    /// <summary>
+    /// Właściwości runu, których CSS nie ma, a które writer musi odtworzyć (porównanie v1↔v2, 2026-09-27):
+    /// język (w:lang — słownik i dzielenie wyrazów), kerning, rozmiar dla pism złożonych oraz odwołania do
+    /// fontów MOTYWU (asciiTheme…) wraz z nazwą rozwiązaną przy odczycie — writer przywraca motyw tylko, gdy
+    /// font w CSS nadal równa się rozwiązanej nazwie (użytkownik nie zmienił kroju).
+    /// </summary>
+    private string BuildRunDataAttributes(RunProperties? runProps)
+    {
+        if (runProps == null) return string.Empty;
+        var sb = new StringBuilder();
+
+        var lang = runProps.Languages?.Val?.Value;
+        if (!string.IsNullOrEmpty(lang))
+            sb.Append($" data-lang=\"{System.Net.WebUtility.HtmlEncode(lang)}\"");
+
+        if (runProps.Kern?.Val != null)
+            sb.Append($" data-kern=\"{runProps.Kern.Val.Value}\"");
+
+        var szCs = runProps.FontSizeComplexScript?.Val?.Value;
+        if (!string.IsNullOrEmpty(szCs))
+            sb.Append($" data-sz-cs=\"{System.Net.WebUtility.HtmlEncode(szCs)}\"");
+
+        var fonts = runProps.RunFonts;
+        if (!string.IsNullOrEmpty(fonts?.ComplexScript?.Value))
+            sb.Append($" data-rfonts-cs=\"{System.Net.WebUtility.HtmlEncode(fonts.ComplexScript.Value)}\"");
+        if (!string.IsNullOrEmpty(fonts?.EastAsia?.Value))
+            sb.Append($" data-rfonts-ea=\"{System.Net.WebUtility.HtmlEncode(fonts.EastAsia.Value)}\"");
+        if (fonts != null && (fonts.AsciiTheme != null || fonts.HighAnsiTheme != null || fonts.ComplexScriptTheme != null || fonts.EastAsiaTheme != null))
+        {
+            var parts = new List<string>();
+            if (fonts.AsciiTheme?.InnerText is { Length: > 0 } ascii) parts.Add($"ascii:{ascii}");
+            if (fonts.HighAnsiTheme?.InnerText is { Length: > 0 } hAnsi) parts.Add($"hAnsi:{hAnsi}");
+            if (fonts.ComplexScriptTheme?.InnerText is { Length: > 0 } cs) parts.Add($"cs:{cs}");
+            if (fonts.EastAsiaTheme?.InnerText is { Length: > 0 } ea) parts.Add($"ea:{ea}");
+            sb.Append($" data-rfonts-theme=\"{string.Join(";", parts)}\"");
+            var resolved = GetFontName(fonts);
+            if (!string.IsNullOrEmpty(resolved))
+                sb.Append($" data-font-resolved=\"{System.Net.WebUtility.HtmlEncode(resolved)}\"");
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Właściwości akapitu spoza CSS: formatowanie znaku końca akapitu (w:pPr/w:rPr — decyduje o wysokości
+    /// pustych akapitów i formacie tekstu dopisanego w Wordzie) jako base64 XML oraz dokładne twipsy
+    /// BEZPOŚREDNICH wcięć (CSS w px traciło do 15 twips na wartość przy każdym zapisie).
+    /// </summary>
+    private static string BuildParagraphDataAttributes(ParagraphProperties? paraProps)
+    {
+        if (paraProps == null) return string.Empty;
+        var sb = new StringBuilder();
+        sb.Append(BuildParagraphMarkAttribute(paraProps));
+
+        var ind = paraProps.Indentation;
+        if (ind != null)
+        {
+            if (int.TryParse(ind.Left?.Value ?? ind.Start?.Value, out var left)) sb.Append($" data-ind-left-tw=\"{left}\"");
+            if (int.TryParse(ind.Right?.Value ?? ind.End?.Value, out var right)) sb.Append($" data-ind-right-tw=\"{right}\"");
+            if (int.TryParse(ind.Hanging?.Value, out var hanging)) sb.Append($" data-ind-hanging-tw=\"{hanging}\"");
+            else if (int.TryParse(ind.FirstLine?.Value, out var firstLine)) sb.Append($" data-ind-first-line-tw=\"{firstLine}\"");
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>Znak końca akapitu (w:pPr/w:rPr) jako base64 XML — wspólne dla akapitów i elementów list.</summary>
+    private static string BuildParagraphMarkAttribute(ParagraphProperties? paraProps)
+    {
+        var markRpr = paraProps?.ParagraphMarkRunProperties;
+        if (markRpr == null || !markRpr.HasChildren) return string.Empty;
+        var clone = (ParagraphMarkRunProperties)markRpr.CloneNode(true);
+        foreach (var attribute in clone.GetAttributes().Where(a => a.LocalName.StartsWith("rsid", StringComparison.Ordinal)).ToList())
+            clone.RemoveAttribute(attribute.LocalName, attribute.NamespaceUri);
+        return $" data-mark-rpr=\"{System.Convert.ToBase64String(Encoding.UTF8.GetBytes(clone.OuterXml))}\"";
     }
 
     private string? GetFontName(RunFonts? fonts)
@@ -7548,7 +7641,10 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
             var b = (srcRect.Bottom?.Value ?? 0) / 1000;
             if (l > 0 || r > 0 || t > 0 || b > 0)
             {
-                cropAttrs = $" data-crop-l=\"{l}\" data-crop-r=\"{r}\" data-crop-t=\"{t}\" data-crop-b=\"{b}\"";
+                // data-crop-* = pełne procenty (clip-path w GUI); data-crop-raw = dokładne tysięczne procenta
+                // do round-tripu (2826 → 2000 po zaokrągleniu = widoczna zmiana kadru przy każdym zapisie).
+                cropAttrs = $" data-crop-l=\"{l}\" data-crop-r=\"{r}\" data-crop-t=\"{t}\" data-crop-b=\"{b}\""
+                    + $" data-crop-raw=\"{srcRect.Left?.Value ?? 0};{srcRect.Right?.Value ?? 0};{srcRect.Top?.Value ?? 0};{srcRect.Bottom?.Value ?? 0}\"";
             }
         }
 

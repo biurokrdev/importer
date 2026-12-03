@@ -41,37 +41,37 @@ public class GetDeliveriesByStatusQueryHandlerTests
     public async Task Handle_EmptyOrAllStatus_FetchesAllStatuses(string? status)
     {
         var items = new[] { BuildDelivery() };
-        _deliveryRepo.Setup(r => r.GetAllAsync(0, 100, It.IsAny<CancellationToken>()))
+        _deliveryRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(items);
 
         var result = await _handler.Handle(new GetDeliveriesByStatusQuery(status), CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
         result.Value.Should().HaveCount(1);
-        _deliveryRepo.Verify(r => r.GetAllAsync(0, 100, It.IsAny<CancellationToken>()), Times.Once);
+        _deliveryRepo.Verify(r => r.GetAllAsync(It.IsAny<CancellationToken>()), Times.Once);
         _deliveryRepo.Verify(
-            r => r.GetByStatusAsync(It.IsAny<DeliveryStatus>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            r => r.GetByStatusAsync(It.IsAny<DeliveryStatus>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
     [Test]
     public async Task Handle_ConcreteStatus_FiltersByThatStatus()
     {
-        _deliveryRepo.Setup(r => r.GetByStatusAsync(DeliveryStatus.Sent, 0, 100, It.IsAny<CancellationToken>()))
+        _deliveryRepo.Setup(r => r.GetByStatusAsync(DeliveryStatus.Sent, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { BuildDelivery() });
 
         var result = await _handler.Handle(new GetDeliveriesByStatusQuery("Sent"), CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
-        _deliveryRepo.Verify(r => r.GetByStatusAsync(DeliveryStatus.Sent, 0, 100, It.IsAny<CancellationToken>()), Times.Once);
-        _deliveryRepo.Verify(r => r.GetAllAsync(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+        _deliveryRepo.Verify(r => r.GetByStatusAsync(DeliveryStatus.Sent, It.IsAny<CancellationToken>()), Times.Once);
+        _deliveryRepo.Verify(r => r.GetAllAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]
     public async Task Handle_MapsRecipientUrlAndSourceVersionId()
     {
         var delivery = BuildDelivery();
-        _deliveryRepo.Setup(r => r.GetAllAsync(0, 100, It.IsAny<CancellationToken>()))
+        _deliveryRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { delivery });
 
         var result = await _handler.Handle(new GetDeliveriesByStatusQuery(), CancellationToken.None);
@@ -88,9 +88,9 @@ public class GetDeliveriesByStatusQueryHandlerTests
         var result = await _handler.Handle(new GetDeliveriesByStatusQuery("Nieistniejacy"), CancellationToken.None);
 
         result.IsSuccess.Should().BeFalse();
-        _deliveryRepo.Verify(r => r.GetAllAsync(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+        _deliveryRepo.Verify(r => r.GetAllAsync(It.IsAny<CancellationToken>()), Times.Never);
         _deliveryRepo.Verify(
-            r => r.GetByStatusAsync(It.IsAny<DeliveryStatus>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            r => r.GetByStatusAsync(It.IsAny<DeliveryStatus>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 }
