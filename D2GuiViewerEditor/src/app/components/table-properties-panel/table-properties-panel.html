@@ -334,6 +334,22 @@
         </div>
       </section>
 
+      <section class="table-panel-section">
+        <h4 class="table-panel-section-title">Podział między strony</h4>
+        <button class="table-panel-toggle" type="button" data-row-toggle="break" [class.active]="rowAllowBreak"
+                [attr.aria-pressed]="rowAllowBreak" (click)="toggleRowAllowBreak.emit()"
+                title="Zezwalaj na dzielenie bieżącego wiersza między strony">
+          <span>Dzielenie wiersza między strony</span>
+          <span class="table-panel-toggle-state">{{ rowAllowBreak ? 'Dozwolone' : 'Zablokowane' }}</span>
+        </button>
+        <button class="table-panel-toggle table-panel-toggle-stacked" type="button" data-row-toggle="header" [class.active]="rowRepeatHeader"
+                [attr.aria-pressed]="rowRepeatHeader" (click)="toggleRowRepeatHeader.emit()"
+                title="Powtarzaj wiersze od pierwszego do bieżącego jako nagłówek na każdej stronie">
+          <span>Powtarzaj jako wiersz nagłówka</span>
+          <span class="table-panel-toggle-state">{{ rowRepeatHeader ? 'Włączone' : 'Wyłączone' }}</span>
+        </button>
+      </section>
+
       <section class="table-panel-section table-panel-danger-zone">
         <button class="table-panel-btn table-panel-btn-danger table-panel-btn-block" type="button" (click)="deleteTable.emit()" title="Usuń całą tabelę">
           <svg viewBox="0 0 24 24" width="18" height="18">

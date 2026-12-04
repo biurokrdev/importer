@@ -76,6 +76,36 @@ public class TablePaginationPropertiesTests
         cs.Val!.Value.Should().Be(OnOffOnlyValues.Off);
     }
 
+    [Test]
+    public void TblHeader_val_0_is_not_a_repeated_header()
+    {
+        var html = _reader.Convert(new MemoryStream(BuildHeaderRow("0"))).Html;
+        RowTag(html, 0).Should().NotContain("data-tbl-header");
+
+        html = _reader.Convert(new MemoryStream(BuildHeaderRow(null))).Html;
+        RowTag(html, 0).Should().Contain("data-tbl-header=\"1\"");
+    }
+
+    private static byte[] BuildHeaderRow(string? val)
+    {
+        using var ms = new MemoryStream();
+        using (var doc = WordprocessingDocument.Create(ms, WordprocessingDocumentType.Document))
+        {
+            var mainPart = doc.AddMainDocumentPart();
+            var th = new TableHeader();
+            if (val != null) th.SetAttribute(new OpenXmlAttribute("w", "val", "http://schemas.openxmlformats.org/wordprocessingml/2006/main", val));
+            var row = new TableRow(new TableRowProperties(th),
+                new TableCell(new TableCellProperties(new TableCellWidth { Width = "5000", Type = TableWidthUnitValues.Dxa }),
+                    new Paragraph(new Run(new Text("H")))));
+            mainPart.Document = new Document(new Body(
+                new Table(new TableProperties(new TableWidth { Width = "0", Type = TableWidthUnitValues.Auto }),
+                    new TableGrid(new GridColumn { Width = "5000" }), row),
+                new SectionProperties(new PageSize { Width = 12240, Height = 15840 })));
+            mainPart.Document.Save();
+        }
+        return ms.ToArray();
+    }
+
     private static byte[] Build(bool styleCantSplit, bool directCantSplitRow1, string? directVal = null)
     {
         using var ms = new MemoryStream();

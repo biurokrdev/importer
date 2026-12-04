@@ -24,8 +24,8 @@
 
 .page {
   width: 794px; /* 21cm * 96 DPI / 2.54 = 793.7px */
-  /* DEFINITYWNA wysokość (nie min-height): dzięki temu flex ogranicza `.editor-content`,
-     a `overflow:hidden` na nim PRZYCINA nadmiar zamiast rozciągać kartkę w pion — strona
+  /* DEFINITYWNA wysokość (nie min-height): dzięki temu flex ogranicza `.editor-content`
+     (które ma `min-height: 0`), a `overflow: clip` na nim PRZYCINA nadmiar zamiast rozciągać kartkę w pion — strona
      nigdy nie przekracza formatu (jak w MS Word), a repaginacja przelewa nadmiar na kolejną
      stronę. Realna wartość nadawana inline z geometrii (`pageHeightPx`); ta jest fallbackiem. */
   height: 1122px; /* 29.7cm * 96 DPI / 2.54 */
@@ -141,6 +141,11 @@
 .editor-content {
   width: 100%;
   flex: 1;
+  /* Bez tego `overflow: clip` niczego nie tnie: clip nie tworzy scroll-containera, więc
+     automatyczne minimum elementu flex = wysokość TREŚCI — pasek rósł ponad kartkę, spychał
+     stopkę i niedzielny blok (np. wiersz tabeli wyższy niż strona) malował się na następnej
+     stronie. Z zerowym minimum flex trzyma pasek w formacie strony, a nadmiar jest cięty. */
+  min-height: 0;
   background: white;
   outline: none;
   // Firmowa czcionka (z _corporate-font.scss) ma najwyższy priorytet;

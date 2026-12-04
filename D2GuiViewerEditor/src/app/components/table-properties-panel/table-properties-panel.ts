@@ -85,6 +85,13 @@ export class TablePropertiesPanelComponent {
 
   @Output() toggleGridLines = new EventEmitter<void>();
 
+  /** Bieżący wiersz może być dzielony między strony (brak `w:cantSplit`). Źródło prawdy w rodzicu. */
+  @Input() rowAllowBreak = true;
+  /** Bieżący wiersz jest powtarzany jako nagłówek na kolejnych stronach (`w:tblHeader`). */
+  @Input() rowRepeatHeader = false;
+  @Output() toggleRowAllowBreak = new EventEmitter<void>();
+  @Output() toggleRowRepeatHeader = new EventEmitter<void>();
+
   @Output() setCellColor = new EventEmitter<string>();
   @Output() clearCellColor = new EventEmitter<void>();
 

@@ -43,7 +43,7 @@ describe('TablePropertiesPanelComponent', () => {
 
     expect(el('.table-panel-empty')).toBeNull();
     expect(component.activeTab()).toBe('layout');
-    expect(titles()).toEqual(['Wiersze i kolumny', 'Komórki', 'Rozmiar i rozkład', 'Wygląd']);
+    expect(titles()).toEqual(['Wiersze i kolumny', 'Komórki', 'Rozmiar i rozkład', 'Wygląd', 'Podział między strony']);
     expect(el('.table-panel-danger-zone .table-panel-btn-danger')).not.toBeNull();
   });
 
@@ -200,6 +200,26 @@ describe('TablePropertiesPanelComponent', () => {
     fixture.componentRef.setInput('gridLinesVisible', false);
     await render();
     expect(el('.table-panel-toggle-state')!.textContent).toContain('Ukryte');
+  });
+
+  it('shows the row pagination settings and emits their toggles', async () => {
+    fixture.componentRef.setInput('hasActiveTable', true);
+    fixture.componentRef.setInput('rowAllowBreak', false);
+    fixture.componentRef.setInput('rowRepeatHeader', true);
+    await render();
+    const brk = el('[data-row-toggle="break"]')!;
+    const hdr = el('[data-row-toggle="header"]')!;
+    expect(brk.textContent).toContain('Zablokowane');
+    expect(brk.getAttribute('aria-pressed')).toBe('false');
+    expect(hdr.textContent).toContain('Włączone');
+
+    let breakToggled = 0;
+    let headerToggled = 0;
+    component.toggleRowAllowBreak.subscribe(() => breakToggled++);
+    component.toggleRowRepeatHeader.subscribe(() => headerToggled++);
+    brk.click();
+    hdr.click();
+    expect([breakToggled, headerToggled]).toEqual([1, 1]);
   });
 
   it('prevents default on mousedown for non-input targets to preserve the editor selection', () => {

@@ -8352,7 +8352,9 @@ public class DocxToHtmlConverter : IDocxToHtmlConverter
             // Wiersz nagłówkowy powtarzany na stronach + zakaz dzielenia wiersza —
             // brak odpowiednika w edytorze (nie paginuje jak Word), ale round-trip
             // przez data-* chroni właściwości przy eksporcie.
-            if (trPr?.Elements<TableHeader>().Any() == true)
+            // w:tblHeader w:val="0" = jawnie wyłączone (jak cantSplit) — nie powtarzamy.
+            var tblHeader = trPr?.Elements<TableHeader>().FirstOrDefault();
+            if (tblHeader != null && IsOnOffOnlyOn(tblHeader.Val?.InnerText))
                 rowAttrs.Append(" data-tbl-header=\"1\"");
             // w:cantSplit w:val="0"/false = jawne ZEZWOLENIE na dzielenie (CS08: nadpisuje styl).
             var directCantSplit = trPr?.Elements<CantSplit>().FirstOrDefault();

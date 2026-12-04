@@ -3185,6 +3185,8 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       sel.addRange(range);
       this.savedSelection = range.cloneRange();
       this.onContentChange();
+      // Mutacja przez Range nie generuje `input` — bez tego strona nie przelicza się po wycięciu.
+      this._schedulePaginate('cut');
     }
   }
 
@@ -3336,6 +3338,15 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       el.removeAttribute('data-split-row-id');
       el.removeAttribute('data-split-cont');
     });
+    // Prezentacyjne owijki treści komórki i schowana wysokość ciętego wiersza.
+    this._unwrapCellWraps(root);
+    root.querySelectorAll('tr[data-split-row-h],tr[data-split-row]').forEach(el => {
+      const h = el.getAttribute('data-split-row-h');
+      if (h && el.getAttribute('data-split-row') !== 'cont') (el as HTMLElement).style.height = h;
+      el.removeAttribute('data-split-row-h');
+      el.removeAttribute('data-split-row');
+    });
+    root.querySelectorAll('[data-split-para]').forEach(el => el.removeAttribute('data-split-para'));
     // Zakładki: duplikat data-bm-name → writer emituje drugi bookmarkStart o tej samej
     // nazwie (ryzyko „naprawy" pliku w Wordzie). Cel pozostaje w miejscu oryginału.
     root.querySelectorAll('.docx-bookmark').forEach(el => el.remove());
@@ -3530,6 +3541,9 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       this.savedSelection = caret.cloneRange();
     }
     this.onContentChange();
+    // Wstawienie przez Range nie generuje `input` — wklejona treść (np. listing w komórce)
+    // rozciągała stronę/tabelę aż do pierwszego naciśnięcia klawisza.
+    this._schedulePaginate('paste');
   }
 
   /** Wstawianie blokowe: split akapitu-gospodarza + dystrybucja inline/blok (patrz wyżej). */
@@ -5091,6 +5105,8 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
 
     editor.focus();
     this.onContentChange();
+    // Jak wyżej: wstawienie przez Range nie generuje `input`.
+    this._schedulePaginate('paste-plain');
   }
 
   /**
@@ -6193,6 +6209,32 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     }
   }
 
+  /**
+   * Enter wewnątrz fragmentu-kontynuacji (`data-split-para="cont"`): przeglądarka klonuje blok
+   * razem z markerem, więc najbliższe scalenie fragmentów sklejało nowy akapit z poprzednim —
+   * Enter „znikał". Nowy blok (ten z karetką) przestaje być kontynuacją i odzyskuje swój
+   * margines górny.
+   */
+  private _detachSplitContAfterEnter(): void {
+    const sel = window.getSelection();
+    const node = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).startContainer : null;
+    const el = node instanceof Element ? node : node?.parentElement;
+    // Wyłącznie para utworzona przez Enter: NAJBLIŻSZY blok karetki sam jest kontynuacją i ma
+    // tuż przed sobą bliźniaka (ten sam tag, ten sam marker). `closest('[data-split-para]')`
+    // łapał też kontener wokół (lista, formant, blockquote) i rozcinał go na stałe.
+    const cont = el?.closest('p,h1,h2,h3,h4,h5,h6,li,div,blockquote,pre,td,th') as HTMLElement | null;
+    if (!cont || cont.getAttribute('data-split-para') !== 'cont' || !cont.closest('.editor-content')) return;
+    const twin = cont.previousElementSibling;
+    if (!twin || twin.tagName !== cont.tagName || twin.getAttribute('data-split-para') !== 'cont') return;
+    cont.removeAttribute('data-split-para');
+    // Zero na kontynuacji nadpisało autorski margin-top — nowy akapit bierze go z głowy
+    // (pierwszy poprzednik bez markera), inaczej każdy Enter gubiłby odstęp „przed".
+    let head: Element | null = twin;
+    while (head && head.getAttribute('data-split-para') === 'cont') head = head.previousElementSibling;
+    cont.style.marginTop = head && head.tagName === cont.tagName ? (head as HTMLElement).style.marginTop : '';
+    if (!cont.getAttribute('style')) cont.removeAttribute('style');
+  }
+
   /** Input na konkretnej stronie — NIE ustawia pageContents (bo to rebinduje innerHTML wszystkich stron
    *  i kasuje kursor). Zmienione DOM żyje samo do czasu repaginacji. */
   onPageInput(index: number, _ev: Event): void {
@@ -6200,7 +6242,10 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     // Sticky formatting (Problem 10): the deletion has mutated the DOM by now — re-anchor
     // the style captured in beforeinput at the post-delete caret.
     this._consumePendingDeleteCapture();
-    if ((_ev as InputEvent).inputType === 'insertParagraph') this._uncheckNewChecklistItemAfterEnter();
+    if ((_ev as InputEvent).inputType === 'insertParagraph') {
+      this._uncheckNewChecklistItemAfterEnter();
+      this._detachSplitContAfterEnter();
+    }
     else this._checklistEnterOrigin = null;
     this._isDirty = true;
     this._schedulePaginate('input');
@@ -7879,8 +7924,13 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
         // pomiarem: układ liczy się od nowa, a measurer musi widzieć realny margin-top bloku.
         this._stripFmtPageTop(b);
         const prev = mergedInput[mergedInput.length - 1];
-        if (b.getAttribute('data-split-para') === 'cont' && prev && prev.tagName === b.tagName) {
+        if (b.getAttribute('data-split-para') === 'cont' && prev && this._splitContMergesInto(prev, b)) {
+          // Kontener cięty MIĘDZY dziećmi niesie na początku kontynuację akapitu granicznego —
+          // po przeniesieniu dzieci staje się ona rodzeństwem swojej głowy i też wymaga scalenia.
+          const nested = !!b.querySelector('[data-split-para="cont"]');
+          if (this._isEmptySplitCont(b)) continue;
           while (b.firstChild) prev.appendChild(b.firstChild);
+          if (nested) this._mergeSplitParasWithin(prev);
           continue;
         }
         if (b.getAttribute('data-split-para') === 'cont') {
@@ -8164,7 +8214,9 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
           // Budżet splittera liczy blok „łącznie z marginesem górnym" — na szczycie strony
           // ten margines nie jest renderowany, więc oddajemy go do budżetu.
           // w:keepLines (break-inside:avoid) = akapit niedzielny — w całości na kolejną stronę.
-          const parts = this._keepsLinesTogether(blk) ? null : this._splitBlockAtBudget(
+          // Na PUSTEJ stronie zakaz nie ma już sensu (akapit wyższy niż strona): Word wtedy
+          // dzieli mimo keepLines — inaczej blok byłby przycięty na dole strony.
+          const parts = this._keepsLinesTogether(blk) && pageHasContent ? null : this._splitBlockAtBudget(
             blk, fnEffAvail(blkExtra) - currentHeight + topCut, measurer, lineHeightPx);
           if (!parts) {
             if (!pageHasContent) break;
@@ -8261,7 +8313,9 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
                 // z konstrukcji, więc bez ryzyka pętli). Bez tego chunk 0 skrojony pod małą
                 // resztkę siedział sam na świeżej stronie, a chunk 1 otwierał następną —
                 // niemal puste strony w środku tabeli.
-                if (split.length > 1) {
+                // Także pojedynczy fragment wyższy niż cała kolumna: w resztce nie dało się go
+                // ciąć, a pełny budżet świeżej strony pozwala (w tym cięcie wymuszone).
+                if (split.length > 1 || h > columnHeight) {
                   split = this._splitTableForPagination(
                     tableBlock as HTMLTableElement,
                     freshColumnBudget,
@@ -8916,7 +8970,16 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     // .docx-tab-leader = linia flex z wypełniaczem tabulatora (wpis spisu treści) —
     // jednoliniowa, cięcie w środku rozerwałoby układ segmentów flex.
     if (block.querySelector('.docx-tab-seg, .docx-tab-leader, .docx-textbox, [data-pos-mode], [data-docx-xml]')) return null;
-    if (block.tagName !== 'P' && !/^H[1-6]$/.test(block.tagName)) return null;
+    if (block.tagName !== 'P' && !/^H[1-6]$/.test(block.tagName)) {
+      // Zwykły kontener bez znaczenia strukturalnego (div/blockquote/pre — np. listing wklejony
+      // z edytora kodu: div > div na linię). Jako całość był niedzielny i wyższy niż strona
+      // rozciągał tabelę/stronę. Z dziećmi-blokami dzielimy MIĘDZY nimi (jak formant), z treścią
+      // inline — na granicy linii jak akapit.
+      if (!this._isPlainSplittableContainer(block)) return null;
+      if (this._hasOnlyBlockChildren(block)) {
+        return this._splitSdtBetweenChildren(block, budgetPx, measurer, lineHeightPx);
+      }
+    }
 
     measurer.innerHTML = '';
     measurer.appendChild(block);
@@ -8924,6 +8987,24 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       const limitY = measurer.getBoundingClientRect().top + budgetPx;
       const split = this._findLineSplitPoint(block, limitY);
       if (!split) return null;
+      // <pre>: kontynuacja nie może zaczynać się od `\n` (parser HTML gubi znak nowej linii tuż
+      // za `<pre>` przy rebindzie strony). Cięcie wypadające przed pustą linią cofamy o linię —
+      // głowa jest wtedy niższa niż budżet (oddanie `\n` głowie podnosiło ją o linię ponad
+      // budżet i cała tabela jechała na następną stronę).
+      if (block.tagName === 'PRE' && split.node.nodeType === Node.TEXT_NODE) {
+        const data = (split.node as Text).data;
+        while (split.offset > 1 && data[split.offset] === '\n') {
+          split.offset = data.lastIndexOf('\n', split.offset - 2) + 1;
+        }
+      }
+      // Punkt na samym początku węzła podnosimy ponad jego przodków inline: cięcie w
+      // `(tekst spanu, 0)` zostawiało w głowie PUSTĄ powłokę spanu, która po scaleniu zostawała
+      // w akapicie — przy każdej repaginacji przybywała kolejna (rosnący zapis + rebind stron).
+      while (split.offset === 0 && split.node !== block && split.node.parentNode) {
+        const parent: Node = split.node.parentNode;
+        split.offset = Array.prototype.indexOf.call(parent.childNodes, split.node);
+        split.node = parent;
+      }
 
       // Obie strony podziału muszą mieć realną treść — inaczej to zwykłe „cały blok dalej".
       const head = document.createRange();
@@ -8944,6 +9025,15 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
         return null;
       }
 
+      if (block.tagName === 'PRE') {
+        // Ostatnia deska ratunku (cięcia nie dało się cofnąć o linię): `\n` z początku
+        // kontynuacji przechodzi na koniec głowy, żeby nie zginął przy rebindzie strony.
+        const first = document.createTreeWalker(tail, NodeFilter.SHOW_TEXT).nextNode() as Text | null;
+        if (first && first.data.startsWith('\n')) {
+          first.data = first.data.slice(1);
+          block.appendChild(document.createTextNode('\n'));
+        }
+      }
       const cont = block.cloneNode(false) as HTMLElement;
       cont.appendChild(tail);
       cont.setAttribute('data-split-para', 'cont');
@@ -8952,6 +9042,59 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     } finally {
       if (block.parentNode === measurer) measurer.removeChild(block);
     }
+  }
+
+  private static readonly BLOCK_CHILD_TAGS = new Set([
+    'P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'TABLE', 'BLOCKQUOTE', 'PRE', 'HR',
+  ]);
+
+  /**
+   * Kontener, który wolno ciąć między stronami jak akapit: div/blockquote/pre BEZ klasy i bez
+   * atrybutów niosących znaczenie (markery sekcji/podziałów, formanty, wrappery obrazów,
+   * elementy nieedytowalne mają klasę albo data-* — te zostają niedzielne).
+   */
+  private _isPlainSplittableContainer(el: HTMLElement): boolean {
+    if (el.tagName !== 'DIV' && el.tagName !== 'BLOCKQUOTE' && el.tagName !== 'PRE') return false;
+    for (const a of Array.from(el.attributes)) {
+      if (!['style', 'dir', 'lang', 'align', 'data-split-para'].includes(a.name)) return false;
+    }
+    return true;
+  }
+
+  /** Czy treść kontenera to wyłącznie bloki (bez gołego tekstu / elementów inline). */
+  private _hasOnlyBlockChildren(el: HTMLElement): boolean {
+    let blocks = 0;
+    for (const n of Array.from(el.childNodes)) {
+      if (n.nodeType === Node.TEXT_NODE) {
+        if ((n.textContent ?? '').trim()) return false;
+      } else if (n.nodeType === Node.ELEMENT_NODE) {
+        if (!WysiwygEditorComponent.BLOCK_CHILD_TAGS.has((n as HTMLElement).tagName)) return false;
+        blocks++;
+      }
+    }
+    return blocks > 0;
+  }
+
+  /**
+   * Kontynuacja bez treści (sam wypełniacz `<br>`): splitter nigdy takiej nie tworzy — to klon
+   * po Enterze na samym początku kontynuacji. Doklejona do głowy zostawiałaby pustą linię.
+   */
+  private _isEmptySplitCont(el: HTMLElement): boolean {
+    return !(el.textContent ?? '').length
+      && !el.querySelector('img, table, .editor-image-wrapper, [contenteditable="false"]');
+  }
+
+  /**
+   * Czy kontynuacja `cont` (data-split-para="cont") może skleić się z poprzednikiem `prev`:
+   * ten sam tag, a dla kontenerów także ten sam rodzaj — fragment formantu wyłącznie z formantem,
+   * fragment zwykłego div-a wyłącznie ze zwykłym div-em (goły match po tagu wlałby treść np.
+   * w div-marker sekcji, gdy głowę usunięto w edycji).
+   */
+  private _splitContMergesInto(prev: Element, cont: HTMLElement): boolean {
+    if (prev.tagName !== cont.tagName) return false;
+    if (cont.classList.contains('sdt-block')) return prev.classList.contains('sdt-block');
+    if (cont.tagName === 'DIV') return this._isPlainSplittableContainer(prev as HTMLElement);
+    return true;
   }
 
   /**
@@ -9112,7 +9255,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       if (len === 0) continue;
       probe.setStart(text, 0);
       probe.setEnd(text, len);
-      let nodeBottom = 0;
+      let nodeBottom = -Infinity;
       const nodeRects = probe.getClientRects();
       for (let i = 0; i < nodeRects.length; i++) nodeBottom = Math.max(nodeBottom, nodeRects[i].bottom);
       if (nodeRects.length === 0 || nodeBottom <= limitY + EPS) continue; // cały węzeł się mieści
@@ -9121,7 +9264,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
         probe.setStart(text, i);
         probe.setEnd(text, i + 1);
         const rects = probe.getClientRects();
-        let bottom = 0;
+        let bottom = -Infinity;
         for (let k = 0; k < rects.length; k++) bottom = Math.max(bottom, rects[k].bottom);
         if (bottom > limitY + EPS) return { node: text, offset: i };
       }
@@ -9164,12 +9307,15 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
    * zakresem). Jak Word: atomowe są TYLKO wiersze w zasięgu scalenia, nie cała tabela
    * (RC3 — jeden rowspan gdziekolwiek blokował dzielenie wszystkich wysokich wierszy).
    */
-  private _rowCanSplit(table: HTMLTableElement, row: HTMLTableRowElement): boolean {
-    if (row.getAttribute('data-cant-split') === '1') return false;
+  private _rowCanSplit(table: HTMLTableElement, row: HTMLTableRowElement, ignoreCantSplit = false): boolean {
+    // `ignoreCantSplit`: cięcie wymuszone wiersza wyższego niż CAŁA strona — Word taki wiersz
+    // zaczyna od nowej strony i dalej dzieli mimo zakazu (pomiar COM: CS06/LONG03/LONG04).
+    if (!ignoreCantSplit && row.getAttribute('data-cant-split') === '1') return false;
     // cantSplit odziedziczone ze stylu tabeli (reader: data-cant-split-eff, ADR-0108 r.9).
-    if (row.getAttribute('data-cant-split-eff') === '1') return false;
+    if (!ignoreCantSplit && row.getAttribute('data-cant-split-eff') === '1') return false;
     if (row.getAttribute('data-tbl-header') === '1') return false;
-    if (row.getAttribute('data-row-hrule') === 'exact') return false;
+    // Także `exact` wyższy niż strona płynie w Wordzie dalej (LONG05) — przy wymuszeniu tniemy.
+    if (!ignoreCantSplit && row.getAttribute('data-row-hrule') === 'exact') return false;
     // Tylko wiersze WŁASNE tabeli i ich WŁASNE komórki (row.cells) — komórki tabel
     // zagnieżdżonych nie wpływają na scalenia pionowe tabeli zewnętrznej (RC4).
     const rows = this._tableDirectRows(table);
@@ -9320,17 +9466,18 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     row: HTMLTableRowElement,
     budgetPx: number,
     measurer: HTMLElement,
-    lineHeightPx: number
+    lineHeightPx: number,
+    force = false
   ): [HTMLTableRowElement, HTMLTableRowElement] | null {
     if (budgetPx < 2 * lineHeightPx) return null;
+    if (row.cells.length === 0) return null;
+    // Goła treść inline bezpośrednio w <td> (tabela wstawiona w edytorze: komórka to `<br>`,
+    // pisany tekst nie dostaje akapitu) nie ma jak być przydzielona do fragmentu — taki wiersz
+    // był niedzielny. Tniemy KLON z treścią inline owiniętą w prezentacyjny akapit
+    // (`data-cell-wrap`, zdejmowany przy scalaniu wierszy — model komórki bez zmian).
+    const source = row;
+    row = this._wrapBareCellContent(row);
     const cells = Array.from(row.cells);
-    if (cells.length === 0) return null;
-    // Goły tekst bezpośrednio w <td> (bez bloku) nie ma jak być przydzielony do fragmentu.
-    for (const cell of cells) {
-      for (const n of Array.from(cell.childNodes)) {
-        if (n.nodeType === Node.TEXT_NODE && (n.textContent ?? '').trim()) return null;
-      }
-    }
 
     const layout = this._measureRowLayout(table, row, measurer);
     if (layout.length !== cells.length) return null;
@@ -9358,11 +9505,16 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
           head.push(blk);
         } else if (top >= contentBudgetPx - EPS) {
           tail.push(blk);
-        } else if (this._keepsLinesTogether(blk)) {
-          // w:keepLines w komórce (ADR-0108 r.9): akapit niedzielny — w całości do kontynuacji.
+        } else if (!force && this._keepsLinesTogether(blk)) {
+          // w:keepLines w komórce (ADR-0108 r.9): akapit niedzielny — w całości do kontynuacji
+          // (poza cięciem wymuszonym: akapit wyższy niż cała strona dzieli się jak w Wordzie).
           tail.push(blk);
         } else {
           const cellMeasurer = this._createBlockMeasurer(cs, info.contentWidthPx);
+          // Jak realna komórka (`.editor-content table td { overflow-wrap: break-word }`) —
+          // bez tego tokeny szersze niż kolumna (kod monospace) łamały się w measurerze inaczej
+          // niż na stronie i głowa cięcia wychodziła wyższa niż budżet.
+          cellMeasurer.style.overflowWrap = 'break-word';
           document.body.appendChild(cellMeasurer);
           let parts: [HTMLElement, HTMLElement] | null;
           try {
@@ -9388,16 +9540,27 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     if (!anyHeadContent || !anyTailContent) return null;
 
     const splitRowId = row.getAttribute('data-split-row-id') ?? `sr-${++this._splitRowSeq}`;
+    // Inline height wiersza (import / ręczny resize) nie może siedzieć na fragmentach, ale po
+    // scaleniu musi wrócić — inaczej ręcznie ustawiona wysokość ginęła po pierwszym cięciu.
+    const inlineHeight = source.style.height || source.getAttribute('data-split-row-h') || '';
     const buildFragment = (cellBlocks: HTMLElement[][], isHead: boolean): HTMLTableRowElement => {
       const tr = row.cloneNode(false) as HTMLTableRowElement;
+      tr.removeAttribute('data-split-row-h');
       tr.style.height = '';
       if (!tr.getAttribute('style')) tr.removeAttribute('style');
+      // Stała kolejność atrybutów (id → cont) niezależnie od tego, czy wiersz niósł już id —
+      // inna kolejność w pierwszym i kolejnych przebiegach zmieniała HTML strony (rebind).
+      // Głowa ponownie ciętego ogona pozostaje kontynuacją wiersza logicznego.
+      const isCont = !isHead || tr.getAttribute('data-split-row') === 'cont';
+      tr.removeAttribute('data-split-row-id');
+      tr.removeAttribute('data-split-row');
+      tr.setAttribute('data-split-row-id', splitRowId);
       if (!isHead) {
         tr.removeAttribute('data-row-height-tw');
         tr.removeAttribute('data-row-hrule');
-        tr.setAttribute('data-split-row', 'cont');
       }
-      tr.setAttribute('data-split-row-id', splitRowId);
+      if (isCont) tr.setAttribute('data-split-row', 'cont');
+      if (isHead && inlineHeight) tr.setAttribute('data-split-row-h', inlineHeight);
       for (let i = 0; i < cells.length; i++) {
         const td = cells[i].cloneNode(false) as HTMLTableCellElement;
         td.style.height = '';
@@ -9407,6 +9570,61 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
       return tr;
     };
     return [buildFragment(headCells, true), buildFragment(tailCells, false)];
+  }
+
+  /**
+   * Klon wiersza, w którym każdy ciąg treści inline leżącej BEZPOŚREDNIO w komórce (tekst,
+   * span, br…) jest owinięty w `<p data-cell-wrap="1" style="margin:0">` — dzięki temu cięcie
+   * wiersza widzi w komórce wyłącznie bloki. Wiersz bez takiej treści wraca bez klonowania.
+   * Owijki są prezentacyjne: `_unwrapCellWraps` zdejmuje je przy scalaniu (pre-merge, zapis).
+   */
+  private _wrapBareCellContent(row: HTMLTableRowElement): HTMLTableRowElement {
+    const isInline = (n: Node) =>
+      n.nodeType === Node.TEXT_NODE ||
+      (n.nodeType === Node.ELEMENT_NODE &&
+        !WysiwygEditorComponent.BLOCK_CHILD_TAGS.has((n as HTMLElement).tagName));
+    const hasBare = (cell: HTMLTableCellElement) => Array.from(cell.childNodes).some(n =>
+      n.nodeType === Node.TEXT_NODE ? !!(n.textContent ?? '').trim() : isInline(n));
+    if (!Array.from(row.cells).some(hasBare)) return row;
+
+    const clone = row.cloneNode(true) as HTMLTableRowElement;
+    for (const cell of Array.from(clone.cells)) {
+      if (!hasBare(cell)) continue;
+      let run: Node[] = [];
+      const flush = (before: Node | null) => {
+        const meaningful = run.some(n =>
+          n.nodeType !== Node.TEXT_NODE || !!(n.textContent ?? '').trim());
+        if (meaningful) {
+          const p = document.createElement('p');
+          p.setAttribute('data-cell-wrap', '1');
+          p.style.margin = '0';
+          run.forEach(n => p.appendChild(n));
+          cell.insertBefore(p, before);
+        }
+        run = [];
+      };
+      for (const n of Array.from(cell.childNodes)) {
+        if (isInline(n)) run.push(n);
+        else flush(n);
+      }
+      flush(null);
+    }
+    return clone;
+  }
+
+  /** Zdejmuje prezentacyjne owijki `data-cell-wrap` — treść wraca bezpośrednio do komórki. */
+  private _unwrapCellWraps(root: ParentNode): void {
+    root.querySelectorAll('p[data-cell-wrap]').forEach(p => {
+      // Enter wewnątrz owijki klonuje ją — dwa sąsiednie akapity to złamanie linii, którego
+      // zwykłe sklejenie treści by nie zachowało.
+      const next = p.nextElementSibling;
+      // Owijka z samym wypełniaczem `<br>` już JEST złamaniem linii — bez dokładania drugiego.
+      const onlyPlaceholder = p.childNodes.length === 1 && p.firstChild!.nodeName === 'BR';
+      if (next?.hasAttribute('data-cell-wrap') && p.nextSibling === next && !onlyPlaceholder) {
+        p.appendChild(document.createElement('br'));
+      }
+      p.replaceWith(...Array.from(p.childNodes));
+    });
   }
 
   /**
@@ -9445,6 +9663,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     let avail = firstAvail;
     for (let ri = 0; ri < rows.length; ri++) {
       let row = rows[ri];
+      let placed = false;
       // Wielokrotne cięcie tego samego wiersza (tail może przekraczać kolejne pełne strony);
       // twardy limit iteracji — obrona przed patologią pomiarów (np. measure stale 0/NaN).
       for (let guard = 0; guard < 100; guard++) {
@@ -9452,6 +9671,7 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
         const h = measureRows(tentative);
         if (h <= avail) {
           bucket = tentative;
+          placed = true;
           break;
         }
         // Wiersz nie mieści się: spróbuj rozciąć jego zawartość na granicy strony —
@@ -9477,11 +9697,31 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
           avail = contAvail;
           continue;
         }
-        // Świeża strona i cięcie niemożliwe (cantSplit/exact/rowspan/za mało treści) —
-        // połóż w całości (guard anty-pętla; nadmiar przycięty jak dotąd dla niedzielnych).
+        // Pusta strona z PEŁNYM budżetem, a wiersz nadal się nie mieści: jest wyższy niż cała
+        // strona. Word taki wiersz dzieli mimo `cantSplit` / `keepLines` (CS06, LONG03/04) —
+        // tniemy wymuszenie zamiast kłaść całość, która byłaby przycięta na dole strony.
+        // Bez wymuszenia zostają: nagłówek i region rowspan (GAP-P5) oraz strona,
+        // na której powtórzony nagłówek zjada cały budżet (clamp 80 px).
+        const freshFullPage = chunks.length > 0
+          ? fullAvail - headerH >= 80
+          : firstAvail >= fullAvail - 0.5;
+        if (freshFullPage && this._rowCanSplit(table, row, true)) {
+          const forced = this._splitRowAtBudget(table, row, avail - 3, measurer, lineHeightPx, true);
+          if (forced) {
+            chunks.push([forced[0]]);
+            avail = contAvail;
+            row = forced[1];
+            continue;
+          }
+        }
+        // Cięcie niemożliwe (rowspan/nagłówek/wysokość bez treści) — połóż w całości;
+        // nadmiar przycina pasek treści strony.
         bucket = [row];
+        placed = true;
         break;
       }
+      // Limit iteracji wyczerpany — wiersz nie może zniknąć z wyniku (a więc i z zapisu).
+      if (!placed) bucket.push(row);
     }
     if (bucket.length > 0) chunks.push(bucket);
 
@@ -10132,11 +10372,10 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
     root.querySelectorAll('[data-split-para="cont"]').forEach(cont => {
       const el = cont as HTMLElement;
       const prev = el.previousElementSibling;
-      // Fragment kontenera SDT może skleić się wyłącznie z poprzednikiem-SDT — goły match
-      // po tagu wlałby treść formantu np. w div-marker sekcji, gdy head usunięto w edycji.
-      const sdtSafe = !el.classList.contains('sdt-block') || !!prev?.classList.contains('sdt-block');
-      if (prev && prev.tagName === el.tagName && sdtSafe) {
-        while (el.firstChild) prev.appendChild(el.firstChild);
+      if (prev && this._splitContMergesInto(prev, el)) {
+        if (!this._isEmptySplitCont(el)) {
+          while (el.firstChild) prev.appendChild(el.firstChild);
+        }
         el.remove();
       } else {
         el.removeAttribute('data-split-para');
@@ -10175,6 +10414,12 @@ export class WysiwygEditorComponent implements AfterViewInit, OnDestroy {
         tr.removeAttribute('data-split-row-id');
       }
     }
+    this._unwrapCellWraps(table);
+    table.querySelectorAll('tr[data-split-row-h]').forEach(tr => {
+      const row = tr as HTMLTableRowElement;
+      row.style.height = row.getAttribute('data-split-row-h') ?? '';
+      row.removeAttribute('data-split-row-h');
+    });
     if (!keepIds) {
       table.querySelectorAll('tr[data-split-row-id]').forEach(tr => {
         tr.removeAttribute('data-split-row-id');

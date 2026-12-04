@@ -273,4 +273,168 @@ describe('WysiwygEditorComponent — dzielenie wiersza tabeli między strony', (
     expect(fragments[1].querySelectorAll('tr').length).toBe(1);
     expect(fragments.every(f => f.querySelector('tr[data-split-row-id]') === null)).toBe(true);
   });
+
+  it('w:cantSplit: wiersz wyższy niż CAŁA strona jest cięty wymuszenie (Word: nowa strona + przelew)', () => {
+    // Pełny budżet świeżej strony (350/350), wiersz 600 px — bez cięcia byłby przycięty na dole strony.
+    const fragments = splitTable(tableWithBigListRow(' data-cant-split="1"'), 350, 350);
+    expect(fragments.length).toBe(2);
+    expect(fragments.map(f => f.querySelectorAll('li').length)).toEqual([3, 3]);
+    expect(fragments[1].querySelector('tr')!.getAttribute('data-split-row')).toBe('cont');
+  });
+
+  it('hRule=exact wyższy niż cała strona płynie dalej jak w Wordzie; nagłówek zostaje niedzielny', () => {
+    expect(splitTable(tableWithBigListRow(' data-row-hrule="exact"'), 350, 350).length).toBe(2);
+    expect(splitTable(tableWithBigListRow(' data-tbl-header="1"'), 350, 350).length).toBe(1);
+  });
+
+  it('cięcie akapitu na początku spanu nie zostawia pustej powłoki w głowie', () => {
+    const p = document.createElement('p');
+    p.innerHTML = '<span style="color:red">Pierwsza linia </span><span style="color:blue">druga linia</span>';
+    const second = p.children[1].firstChild as Text;
+    (component as unknown as Record<string, unknown>)['_findLineSplitPoint'] = () => ({ node: second, offset: 0 });
+    const parts = (component as unknown as {
+      _splitBlockAtBudget(b: HTMLElement, budget: number, m: HTMLElement, lh: number): [HTMLElement, HTMLElement] | null;
+    })._splitBlockAtBudget(p, 100, document.createElement('div'), 20)!;
+
+    expect(parts[0].innerHTML).toBe('<span style="color:red">Pierwsza linia </span>');
+    expect(parts[1].innerHTML).toBe('<span style="color:blue">druga linia</span>');
+  });
+
+  it('<pre> cięty przed pustą linią nie gubi znaku nowej linii', () => {
+    const pre = document.createElement('pre');
+    pre.textContent = 'x\na }\n\nimport b';
+    const text = pre.firstChild as Text;
+    (component as unknown as Record<string, unknown>)['_findLineSplitPoint'] = () => ({ node: text, offset: 6 });
+    const parts = (component as unknown as {
+      _splitBlockAtBudget(b: HTMLElement, budget: number, m: HTMLElement, lh: number): [HTMLElement, HTMLElement] | null;
+    })._splitBlockAtBudget(pre, 100, document.createElement('div'), 20)!;
+
+    // Cięcie cofnięte o linię: głowa nie rośnie o pustą linię, ogon nie zaczyna się od \n.
+    expect(parts[0].textContent).toBe('x\n');
+    expect(parts[1].textContent).toBe('a }\n\nimport b');
+    // Po rebindzie przez parser HTML i scaleniu tekst jest identyczny ze źródłem.
+    const merged = (component as unknown as { _mergeSplitParagraphs(h: string): string })
+      ._mergeSplitParagraphs(parts[0].outerHTML + parts[1].outerHTML);
+    const tmp = document.createElement('div');
+    tmp.innerHTML = merged;
+    expect(tmp.querySelectorAll('pre').length).toBe(1);
+    expect(tmp.textContent).toBe('x\na }\n\nimport b');
+  });
+
+  it('Enter w punkcie listy-kontynuacji NIE rozcina listy; pusta kontynuacja po Enterze nie zostawia pustej linii', () => {
+    const host = document.createElement('div');
+    host.className = 'editor-content';
+    host.innerHTML =
+      '<ol><li>1</li></ol><ol data-split-para="cont" start="2"><li>2</li><li>nowy</li></ol>';
+    document.body.appendChild(host);
+    try {
+      const range = document.createRange();
+      range.setStart(host.querySelectorAll('li')[2].firstChild!, 0);
+      range.collapse(true);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      (component as unknown as { _detachSplitContAfterEnter(): void })._detachSplitContAfterEnter();
+      expect(host.children[1].getAttribute('data-split-para')).toBe('cont');
+    } finally {
+      host.remove();
+    }
+
+    const merged = (component as unknown as { _mergeSplitParagraphs(h: string): string })
+      ._mergeSplitParagraphs('<p>głowa</p><p data-split-para="cont" style="margin-top:0px"><br></p><p>dalej</p>');
+    expect(merged).toBe('<p>głowa</p><p>dalej</p>');
+  });
+
+  it('Enter w fragmencie-kontynuacji: nowy akapit przestaje być kontynuacją (nie skleja się z poprzednim)', () => {
+    const host = document.createElement('div');
+    host.className = 'editor-content';
+    host.innerHTML =
+      '<p style="margin-top: 4px;">głowa</p><p data-split-para="cont" style="margin-top:0px">ogon</p>' +
+      '<p data-split-para="cont" style="margin-top:0px">nowy</p>';
+    document.body.appendChild(host);
+    try {
+      const range = document.createRange();
+      range.setStart(host.children[2].firstChild!, 0);
+      range.collapse(true);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+
+      (component as unknown as { _detachSplitContAfterEnter(): void })._detachSplitContAfterEnter();
+
+      const merged = (component as unknown as { _mergeSplitParagraphs(h: string): string })
+        ._mergeSplitParagraphs(host.innerHTML);
+      // Nowy akapit odzyskuje autorski margin-top głowy (zero kontynuacji go nadpisało).
+      expect(merged).toBe('<p style="margin-top: 4px;">głowaogon</p><p style="margin-top: 4px;">nowy</p>');
+    } finally {
+      host.remove();
+    }
+  });
+
+  it('goła treść inline w komórce: wiersz jest cięty, a scalenie przywraca komórkę bez zmian', () => {
+    const cellHtml = 'goły tekst<br>druga linia<p>A</p><p>B</p><p>C</p>';
+    const host = document.createElement('div');
+    host.innerHTML = `<table><tbody><tr><td>${cellHtml}</td></tr></tbody></table>`;
+    const table = host.querySelector('table') as HTMLTableElement;
+    // Wysokość wiersza liczona z owijką (jak realny layout): 4 bloki × 100.
+    (component as unknown as Record<string, unknown>)['_measureTableRowsHeight'] =
+      (_t: HTMLTableElement, subset: HTMLTableRowElement[]) => subset.reduce((sum, tr) =>
+        sum + tr.querySelectorAll('p').length * 100 + (tr.querySelector('p[data-cell-wrap]') || !tr.textContent!.includes('goły') ? 0 : 100), 0);
+
+    const fragments = splitTable(table, 250, 350);
+    expect(fragments.length).toBe(2);
+    const headCell = fragments[0].querySelector('td')!;
+    // Treść inline dostała prezentacyjny akapit; nic nie zginęło.
+    expect(headCell.querySelector('p[data-cell-wrap]')?.innerHTML).toBe('goły tekst<br>druga linia');
+    expect(fragments.map(f => f.textContent).join('')).toBe('goły tekstdruga liniaABC');
+
+    const merged = (component as unknown as { _mergeSplitTables(h: string): string })
+      ._mergeSplitTables(fragments.map(f => f.outerHTML).join(''));
+    const tmp = document.createElement('div');
+    tmp.innerHTML = merged;
+    expect(tmp.querySelectorAll('tr').length).toBe(1);
+    expect(tmp.querySelector('td')!.innerHTML).toBe(cellHtml);
+  });
+
+  it('inline height wiersza wraca po scaleniu fragmentów (ręczny resize nie ginie po cięciu)', () => {
+    const fragments = splitTable(tableWithBigListRow(), 250, 350);
+    fragments.forEach(f => expect(f.querySelector('tr')!.style.height).toBe(''));
+
+    const merged = (component as unknown as { _mergeSplitTables(h: string): string })
+      ._mergeSplitTables(fragments.map(f => f.outerHTML).join(''));
+    const tmp = document.createElement('div');
+    tmp.innerHTML = merged;
+    const tr = tmp.querySelector('tr') as HTMLTableRowElement;
+    expect(tmp.querySelectorAll('tr').length).toBe(1);
+    expect(tr.style.height).toBe('868px');
+    expect(tr.hasAttribute('data-split-row-h')).toBe(false);
+  });
+
+  it('zwykły div z liniami (wklejony listing) dzieli się MIĘDZY dziećmi; div z klasą zostaje niedzielny', () => {
+    const anyC = component as unknown as Record<string, unknown>;
+    anyC['_measureChildEdges'] = (container: HTMLElement) =>
+      Array.from(container.children).map((_c, i) => ({ top: i * 100, bottom: (i + 1) * 100 }));
+    const split = (el: HTMLElement) => (component as unknown as {
+      _splitBlockAtBudget(b: HTMLElement, budget: number, m: HTMLElement, lh: number): [HTMLElement, HTMLElement] | null;
+    })._splitBlockAtBudget(el, 250, document.createElement('div'), 20);
+
+    const div = document.createElement('div');
+    div.setAttribute('style', 'font-family:Consolas');
+    div.innerHTML = '<div>l1</div><div>l2</div><div>l3</div><div>l4</div>';
+    const parts = split(div)!;
+    expect(parts).not.toBeNull();
+    expect(parts[0].children.length).toBe(2);
+    expect(parts[1].children.length).toBe(2);
+    expect(parts[1].getAttribute('data-split-para')).toBe('cont');
+
+    // Zapis skleja fragmenty z powrotem w jeden kontener.
+    const merged = (component as unknown as { _mergeSplitParagraphs(h: string): string })
+      ._mergeSplitParagraphs(parts[0].outerHTML + parts[1].outerHTML);
+    expect(merged).toBe('<div style="font-family:Consolas"><div>l1</div><div>l2</div><div>l3</div><div>l4</div></div>');
+
+    const marker = document.createElement('div');
+    marker.className = 'docx-section-break';
+    marker.innerHTML = '<div>a</div><div>b</div><div>c</div><div>d</div>';
+    expect(split(marker)).toBeNull();
+  });
 });

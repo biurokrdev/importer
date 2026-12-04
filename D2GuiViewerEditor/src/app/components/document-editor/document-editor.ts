@@ -64,6 +64,11 @@ import {
   restoreDefaultTableBorders as restoreDefaultBordersUtil
 } from '../../core/utils/table-style.util';
 import { resolveTableContext } from '../../core/utils/table-context.util';
+import {
+  getTableRowPaginationState,
+  setTableRowAllowBreak,
+  setTableRowRepeatHeader
+} from '../../core/utils/table-row-pagination.util';
 import { syncTableColgroup } from '../../core/utils/table-grid.util';
 import { isValidReturnUrl } from '../../core/utils/return-url.util';
 import {
@@ -409,6 +414,9 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
   isInTable = signal(false);
   activeTableCell = signal<HTMLTableCellElement | null>(null);
   activeTable = signal<HTMLTableElement | null>(null);
+  /** Ustawienia paginacji wiersza z karetką (panel tabeli → „Podział między strony"). */
+  tableRowAllowBreak = signal(true);
+  tableRowRepeatHeader = signal(false);
 
   /**
    * Boczny panel konfiguracji tabeli (dokowany po lewej, jak panel „Wyszukiwanie").
@@ -1959,6 +1967,7 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
     this.isInTable.set(ctx.placement === 'in-table');
     this.activeTableCell.set(ctx.cell);
     this.activeTable.set(ctx.table);
+    this.syncTableRowPaginationState();
     if (ctx.placement === 'outside-table') {
       // Karetka w treści poza tabelą — wyczyść wizualne zaznaczenie komórek, żeby
       // tabela nie wyglądała na nadal zaznaczoną (spójność stanu z widokiem).
@@ -4703,6 +4712,38 @@ export class DocumentEditorComponent implements OnInit, OnDestroy {
     const rowIndex = rows.indexOf(row);
     const colIndex = Array.from(row.cells).indexOf(cell);
     return { rowIndex, colIndex };
+  }
+
+  /** Odświeża stan przełączników paginacji wiersza w panelu tabeli (atrybuty DOM nie są reaktywne). */
+  private syncTableRowPaginationState(): void {
+    const state = getTableRowPaginationState(this.activeTableCell()?.closest('tr') ?? null);
+    this.tableRowAllowBreak.set(state?.allowBreak ?? true);
+    this.tableRowRepeatHeader.set(state?.repeatHeader ?? false);
+  }
+
+  /** „Zezwalaj na dzielenie wiersza między strony" (w:cantSplit) dla wiersza z karetką. */
+  tableToggleRowAllowBreak(): void {
+    const active = this.activeTableCell()?.closest('tr');
+    // Zaznaczenie kilku komórek = ustawienie dla wszystkich ich wierszy (jak w Wordzie);
+    // nowa wartość wynika z wiersza z karetką, żeby cały zakres skończył w jednym stanie.
+    const rows = new Set<HTMLTableRowElement>();
+    this.selectedCells().forEach(c => { const tr = c.closest('tr'); if (tr) rows.add(tr); });
+    if (active) rows.add(active);
+    if (rows.size === 0) return;
+    const allow = !this.tableRowAllowBreak();
+    let changed = false;
+    rows.forEach(tr => { changed = setTableRowAllowBreak(tr, allow) || changed; });
+    if (!changed) return;
+    this.syncTableRowPaginationState();
+    this.notifyEditorChange();
+  }
+
+  /** „Powtarzaj jako wiersz nagłówka" (w:tblHeader) dla wiersza z karetką. */
+  tableToggleRowRepeatHeader(): void {
+    const row = this.activeTableCell()?.closest('tr');
+    if (!row || !setTableRowRepeatHeader(row, !this.tableRowRepeatHeader())) return;
+    this.syncTableRowPaginationState();
+    this.notifyEditorChange();
   }
 
   /** Wstaw wiersz powyżej */

@@ -750,6 +750,10 @@
           (distributeRows)="tableDistributeRows()"
           (distributeCols)="tableDistributeCols()"
           (toggleGridLines)="tableToggleGridLines()"
+          [rowAllowBreak]="tableRowAllowBreak()"
+          [rowRepeatHeader]="tableRowRepeatHeader()"
+          (toggleRowAllowBreak)="tableToggleRowAllowBreak()"
+          (toggleRowRepeatHeader)="tableToggleRowRepeatHeader()"
           (setCellColor)="setCellColor($event)"
           (clearCellColor)="clearCellColor()"
         />
