@@ -1,0 +1,40 @@
+# ZAKAZANE LOKALIZACJE — lista utrzymywana przez człowieka.
+# Egzekwuje hook .claude/guard/guard.mjs przed każdym użyciem narzędzia. AI nie może edytować tego pliku.
+#
+# Format linii:   <tryb>  <wzorzec>  ## <powód pokazywany AI>
+#
+#   deny      — zero dostępu: bez odczytu, zapisu, wyszukiwania i wzmianki w poleceniu powłoki
+#   readonly  — wolno czytać, nie wolno tworzyć, zmieniać, przenosić ani usuwać
+#
+# Wzorce (jak .gitignore, ukośniki "/", wielkość liter bez znaczenia):
+#   nazwa.ext        plik o tej nazwie w dowolnym katalogu
+#   katalog/         katalog i wszystko pod nim (ścieżka względem katalogu głównego repo)
+#   **/x/*.json      ** = dowolna głębokość, * = dowolny ciąg bez "/", ? = jeden znak
+#   ~/.ssh/          ścieżka w katalogu domowym
+#   C:/Windows/      ścieżka bezwzględna
+#
+# Po zmianie:  node .claude/guard/guard.mjs --sync     (dopisuje te same zakazy do settings.json — druga warstwa)
+# Test reguły: node .claude/guard/guard.mjs --check Edit infra/sql/001_init.sql
+
+# --- sekrety i tożsamość -------------------------------------------------------
+deny      .env                          ## plik z sekretami
+deny      .env.*                        ## plik z sekretami
+deny      *.secrets.json                ## konfiguracja z sekretami
+deny      *.pfx                         ## certyfikat z kluczem prywatnym
+deny      *.pem                         ## klucz lub certyfikat
+deny      *.key                         ## klucz prywatny
+deny      *service-account*.json        ## klucz konta usługi GCP
+deny      ~/.ssh/                       ## klucze SSH użytkownika
+deny      ~/.aws/                       ## poświadczenia chmury
+deny      ~/.config/gcloud/             ## poświadczenia gcloud
+deny      ~/AppData/Roaming/gcloud/     ## poświadczenia gcloud (Windows)
+
+# --- rzeczy, których AI nie zmienia --------------------------------------------
+readonly  .git/                         ## wewnętrzne pliki gita zmienia tylko git
+# readonly  infra/sql/0*.sql            ## wdrożone migracje są niezmienne — dodaj nową
+# readonly  infra/terraform/prod/       ## produkcję zmienia człowiek
+# readonly  .github/workflows/          ## pipeline zmienia człowiek
+# readonly  package-lock.json           ## lockfile powstaje z npm, nie z edycji ręcznej
+# deny      dane-klienta/               ## dokumenty klienta
+
+# --- twoje wpisy ---------------------------------------------------------------

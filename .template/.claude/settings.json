@@ -1,0 +1,162 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dotnet build *)",
+      "Bash(dotnet test *)",
+      "Bash(dotnet restore *)",
+      "Bash(dotnet format * --verify-no-changes)",
+      "Bash(npm ci)",
+      "Bash(npm run build *)",
+      "Bash(npm test *)",
+      "Bash(npx ng build *)",
+      "Bash(npx ng test *)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(docker build *)",
+      "Bash(gcloud * list *)",
+      "Bash(gcloud * describe *)"
+    ],
+    "ask": [
+      "Bash(git push *)",
+      "Bash(gcloud run deploy *)",
+      "Bash(gcloud * delete *)",
+      "Bash(terraform apply *)",
+      "Bash(terraform destroy *)",
+      "Bash(dotnet ef database update *)"
+    ],
+    "deny": [
+      "Bash(git commit * --no-verify*)",
+      "Bash(git push * --no-verify*)",
+      "Bash(git push --force*)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./**/*.secrets.json)",
+      "Read(./**/*.pfx)",
+      "Read(./**/*.pem)",
+      "Read(./**/*.key)",
+      "Read(./**/*service-account*.json)",
+      "Bash(gcloud secrets versions access *)",
+      "Edit(/.claude/guard/**)",
+      "Edit(/.claude/hooks/**)",
+      "Edit(/.claude/audit/**)",
+      "Edit(/.claude/settings.json)",
+      "Edit(/.claude/settings.json/**)",
+      "Edit(/.claude/settings.local.json)",
+      "Edit(/.claude/settings.local.json/**)",
+      "Edit(~/.claude/settings.json)",
+      "Edit(~/.claude/settings.json/**)",
+      "Read(**/.env)",
+      "Edit(**/.env)",
+      "Read(**/.env/**)",
+      "Edit(**/.env/**)",
+      "Read(**/.env.*)",
+      "Edit(**/.env.*)",
+      "Read(**/.env.*/**)",
+      "Edit(**/.env.*/**)",
+      "Read(**/*.secrets.json)",
+      "Edit(**/*.secrets.json)",
+      "Read(**/*.secrets.json/**)",
+      "Edit(**/*.secrets.json/**)",
+      "Read(**/*.pfx)",
+      "Edit(**/*.pfx)",
+      "Read(**/*.pfx/**)",
+      "Edit(**/*.pfx/**)",
+      "Read(**/*.pem)",
+      "Edit(**/*.pem)",
+      "Read(**/*.pem/**)",
+      "Edit(**/*.pem/**)",
+      "Read(**/*.key)",
+      "Edit(**/*.key)",
+      "Read(**/*.key/**)",
+      "Edit(**/*.key/**)",
+      "Read(**/*service-account*.json)",
+      "Edit(**/*service-account*.json)",
+      "Read(**/*service-account*.json/**)",
+      "Edit(**/*service-account*.json/**)",
+      "Read(~/.ssh/**)",
+      "Edit(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Edit(~/.aws/**)",
+      "Read(~/.config/gcloud/**)",
+      "Edit(~/.config/gcloud/**)",
+      "Read(~/AppData/Roaming/gcloud/**)",
+      "Edit(~/AppData/Roaming/gcloud/**)",
+      "Edit(**/.git/**)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/guard/guard.mjs"
+            ],
+            "timeout": 15,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/audit-log.mjs"
+            ],
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/format-changed.mjs"
+            ],
+            "timeout": 150
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/recall.mjs"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/audit-log.mjs"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "prettier": {
+    "enabled": true,
+    "extensions": [".ts", ".html", ".scss", ".css", ".json"]
+  },
+  "dotnetFormat": {
+    "enabled": false,
+    "extensions": [".cs"]
+  },
+  "skip": ["**/node_modules/**", "**/dist/**", "**/bin/**", "**/obj/**", "**/*.min.*", "**/package-lock.json", ".ai/**", ".claude/**"]
+}
