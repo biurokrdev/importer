@@ -13,6 +13,10 @@ const FILES = {
   commands: path.join(GUARD_DIR, 'forbidden-commands.txt'),
   content: path.join(GUARD_DIR, 'forbidden-content.txt'),
 };
+// ===== TOOL ADAPTER BEGIN =====
+// Everything that depends on the host tool lives in this block: where the configuration sits, how a tool call
+// arrives on stdin and how a verdict is returned. The rest of the file is tool-neutral.
+const TOOL_DIR = '.claude';
 // The guard protects itself: the lists, this script and the settings that wire it in.
 const BUILTIN_PATHS = [
   ['readonly', '.claude/guard/', 'listy zakazów i strażnika zmienia tylko człowiek'],
@@ -24,6 +28,27 @@ const BUILTIN_PATHS = [
 ];
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
+const SYNC_SUPPORTED = true; // the path list can be mirrored into the tool's own permission rules
+
+/** Turns the hook's stdin event into the neutral call the core evaluates. */
+function toCall(event) {
+  const tool = event.tool_name || '';
+  const input = event.tool_input || {};
+  const call = { tool, cwd: event.cwd || process.cwd(), session: event.session_id, agent: event.agent_type || 'main', paths: [], texts: [] };
+  if (SHELL_TOOLS.has(tool)) { call.shellCommand = typeof input.command === 'string' ? input.command : ''; return call; }
+  call.isWrite = WRITE_TOOLS.has(tool);
+  call.paths = [input.file_path, input.notebook_path, input.path].filter((p) => typeof p === 'string');
+  call.contentPath = input.file_path || input.notebook_path;
+  call.texts = [input.content, input.new_string, input.new_source, ...(Array.isArray(input.edits) ? input.edits.map((e) => e && e.new_string) : [])];
+  return call;
+}
+
+/** Returns the verdict to the host tool. Exit code 2 with the reason on stderr blocks the call. */
+function finish(blockMessage) {
+  if (blockMessage) { console.error(blockMessage); process.exit(2); }
+  process.exit(0);
+}
+// ===== TOOL ADAPTER END =====
 // First word of a shell command that only reads; anything else touching a readonly path is blocked.
 const READ_VERBS = new Set(['cat', 'type', 'head', 'tail', 'less', 'more', 'ls', 'dir', 'wc', 'grep', 'rg', 'findstr',
   'file', 'stat', 'diff', 'get-content', 'gc', 'get-childitem', 'gci', 'get-item', 'select-string', 'test-path',
@@ -210,18 +235,12 @@ function checkContent(filePath, cwd, texts, contentRules) {
   }
 }
 
-function evaluate(event) {
-  const tool = event.tool_name || '';
-  const input = event.tool_input || {};
-  const cwd = event.cwd || process.cwd();
+/** call: { tool, cwd, shellCommand?, paths[], isWrite, contentPath, texts[] } — see toCall() in the adapter. */
+function evaluate(call) {
   const pathRules = loadPathRules();
-  if (SHELL_TOOLS.has(tool)) return checkShell(input.command, cwd, pathRules, loadCommandRules());
-  const isWrite = WRITE_TOOLS.has(tool);
-  for (const key of ['file_path', 'notebook_path', 'path']) checkPath(input[key], cwd, isWrite, pathRules, tool);
-  if (isWrite) {
-    const texts = [input.content, input.new_string, input.new_source, ...(Array.isArray(input.edits) ? input.edits.map((e) => e && e.new_string) : [])];
-    checkContent(input.file_path || input.notebook_path, cwd, texts, loadContentRules());
-  }
+  if (call.shellCommand !== undefined) return checkShell(call.shellCommand, call.cwd, pathRules, loadCommandRules());
+  for (const p of call.paths) checkPath(p, call.cwd, call.isWrite, pathRules, call.tool);
+  if (call.isWrite) checkContent(call.contentPath, call.cwd, call.texts, loadContentRules());
 }
 
 // ---------- settings.json sync (second layer: built-in permission rules) ----------
@@ -240,7 +259,8 @@ function toPermissionPath(pattern) {
 }
 
 function sync() {
-  const settingsFile = path.join(ROOT, '.claude', 'settings.json');
+  if (!SYNC_SUPPORTED) { console.log('To narzędzie nie ma własnych reguł uprawnień do zsynchronizowania — listy egzekwuje sam strażnik.'); return; }
+  const settingsFile = path.join(ROOT, TOOL_DIR, 'settings.json');
   const stateFile = path.join(GUARD_DIR, '.synced.json');
   const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
   const previous = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : [];
@@ -261,18 +281,17 @@ function sync() {
 
 // ---------- audit trail of blocked calls ----------
 
-let currentEvent = null;
+let currentCall = null;
 function logBlock(error) {
-  if (!currentEvent) return; // CLI checks are not agent activity
+  if (!currentCall) return; // CLI checks are not agent activity
   try {
-    const dir = path.join(ROOT, '.claude', 'audit');
+    const dir = path.join(ROOT, TOOL_DIR, 'audit');
     fs.mkdirSync(dir, { recursive: true });
     const now = new Date();
-    const input = currentEvent.tool_input || {};
-    const target = input.file_path || input.notebook_path || input.path || (typeof input.command === 'string' ? input.command.slice(0, 400) : undefined);
+    const target = currentCall.shellCommand !== undefined ? currentCall.shellCommand.slice(0, 400) : currentCall.paths[0];
     fs.appendFileSync(path.join(dir, `${now.toISOString().slice(0, 10)}.jsonl`), JSON.stringify({
-      ts: now.toISOString(), event: 'Blocked', session: currentEvent.session_id, agent: currentEvent.agent_type || 'main',
-      tool: currentEvent.tool_name, target, reason: error.message.split('\n').slice(0, 2).join(' '),
+      ts: now.toISOString(), event: 'Blocked', session: currentCall.session, agent: currentCall.agent,
+      tool: currentCall.tool, target, reason: error.message.split('\n').slice(0, 2).join(' '),
     }) + '\n');
   } catch { /* the audit trail must never change the guard's verdict */ }
 }
@@ -288,17 +307,20 @@ function runCli(args) {
     console.log(`content  ${c.deny.length} zakazów, ${c.allow.length} wyjątków`);
     return;
   }
-  let event;
+  // The CLI speaks in neutral kinds (read / edit / shell) and also accepts the host tool's own names.
+  const base = { cwd: process.cwd(), paths: [], texts: [] };
+  let call;
   if (args[0] === '--check' && args.length >= 3) {
-    const tool = args[1], value = args.slice(2).join(' ');
-    event = { tool_name: tool, tool_input: SHELL_TOOLS.has(tool) ? { command: value } : { file_path: value }, cwd: process.cwd() };
+    const kind = args[1].toLowerCase(), value = args.slice(2).join(' ');
+    if (/shell|bash|powershell|terminal/.test(kind)) call = { ...base, tool: args[1], shellCommand: value };
+    else call = { ...base, tool: args[1], paths: [value], contentPath: value, isWrite: /edit|write/.test(kind) };
   } else if (args[0] === '--check-content' && args.length >= 3) {
-    event = { tool_name: 'Write', tool_input: { file_path: args[1], content: args.slice(2).join(' ') }, cwd: process.cwd() };
+    call = { ...base, tool: 'edit', paths: [args[1]], contentPath: args[1], isWrite: true, texts: [args.slice(2).join(' ')] };
   } else {
-    console.error('Użycie: guard.mjs --check <Narzędzie> <ścieżka|polecenie> | --check-content <plik> <tekst> | --list | --sync');
+    console.error('Użycie: guard.mjs --check <read|edit|shell> <ścieżka|polecenie> | --check-content <plik> <tekst> | --list | --sync');
     process.exit(64);
   }
-  evaluate(event);
+  evaluate(call);
   console.log('DOZWOLONE');
 }
 
@@ -312,15 +334,18 @@ function readStdin() {
   });
 }
 
+const cliArgs = process.argv.slice(2);
 try {
-  const args = process.argv.slice(2);
-  if (args.length) runCli(args);
-  else { currentEvent = JSON.parse(await readStdin()); evaluate(currentEvent); }
-  process.exit(0);
+  if (cliArgs.length) { runCli(cliArgs); process.exit(0); }
+  currentCall = toCall(JSON.parse(await readStdin()));
+  evaluate(currentCall);
 } catch (e) {
   logBlock(e);
-  if (e instanceof Blocked) console.error(e.message);
-  else console.error(`ZABLOKOWANE: strażnik .claude/guard nie mógł ocenić wywołania (${e.message}). ` +
-    'Listy zakazów naprawia człowiek; do tego czasu wywołania są blokowane.');
-  process.exit(2);
+  const message = e instanceof Blocked ? e.message
+    : `ZABLOKOWANE: strażnik ${TOOL_DIR}/guard nie mógł ocenić wywołania (${e.message}). ` +
+      'Listy zakazów naprawia człowiek; do tego czasu wywołania są blokowane.';
+  // From the command line the verdict is always text on stderr and exit code 2; from a hook the adapter decides.
+  if (cliArgs.length) { console.error(message); process.exit(2); }
+  finish(message);
 }
+finish(null);

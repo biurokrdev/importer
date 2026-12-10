@@ -99,6 +99,7 @@ Trzy pliki tekstowe w `.claude/guard/`, które uzupełniasz sam: `forbidden-path
 | `/verify` | macierz weryfikacji dla bieżącej zmiany |
 | `/memory-compact` | rotacja i odchudzanie `50-state/` |
 | `/commit-message` | opis commita ze zmian w poczekalni, w konwencji repozytorium; nie commituje bez polecenia |
+| `/cve-triage` | ocena, czy CVE z raportu skanera faktycznie dotyczy aplikacji — na dowodach z repozytorium, z walidacją werdyktów |
 | `/remember` | zapis pułapki lub wyniku diagnozy jako notatki przywoływanej przy właściwym pliku |
 | `/docs-check` | skryptowa kontrola spójności `.ai/` i konfiguracji; generowanie instrukcji Copilota |
 

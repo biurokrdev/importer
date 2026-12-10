@@ -1,0 +1,41 @@
+# ZAKAZANA TREŚĆ W KODZIE — lista utrzymywana przez człowieka.
+# Egzekwuje hook .claude/guard/guard.mjs dla narzędzi Write, Edit i NotebookEdit: sprawdzany jest tekst,
+# który AI próbuje ZAPISAĆ (nie istniejąca zawartość pliku). AI nie może edytować tego pliku.
+#
+# Format linii:   <wzorzec plików>  ::  <regex>  ## <powód pokazywany AI>
+#
+#   wzorzec plików — jak w forbidden-paths.txt (np. *.cs, src/app/**/*.ts, * = każdy plik)
+#   regex          — wyrażenie regularne JavaScript (flagi i, m)
+#
+# Wyjątek punktowy nadaje człowiek: dopisz wiersz  allow  <wzorzec plików>  ::  <regex>
+# Test reguły: node .claude/guard/guard.mjs --check-content src/Api/X.cs "[AllowAnonymous]"
+
+# --- wyciszanie i skróty (AI-03, AI-04) ----------------------------------------
+*.cs        ::  #pragma\s+warning\s+disable            ## wyciszanie ostrzeżeń kompilatora (AI-04)
+*.cs        ::  #nullable\s+disable                    ## wyłączanie nullable (AI-04)
+*.cs        ::  throw\s+new\s+NotImplementedException  ## atrapa w kodzie (AI-03)
+*.csproj    ::  <NoWarn>|TreatWarningsAsErrors>\s*false ## wyciszanie ostrzeżeń na poziomie projektu (AI-04)
+*.ts        ::  @ts-ignore|@ts-nocheck                 ## wyciszanie kompilatora TypeScript (AI-04)
+*.ts        ::  eslint-disable                         ## wyciszanie lintera (AI-04)
+*.spec.ts   ::  \b(fdescribe|fit|xdescribe|xit)\s*\(|\.(only|skip)\s*\(   ## wyłączanie lub zawężanie testów (AI-02)
+*Tests.cs   ::  \[(Ignore|Explicit)\b                  ## wyłączanie testów (AI-02)
+
+# --- podatności (SEC-*) --------------------------------------------------------
+*.cs        ::  ServerCertificateCustomValidationCallback|DangerousAcceptAnyServerCertificateValidator   ## wyłączona weryfikacja TLS (SEC-28)
+*.cs        ::  TypeNameHandling\.(All|Auto|Objects|Arrays)|BinaryFormatter      ## niebezpieczna deserializacja (SEC-23)
+*.cs        ::  AllowAnyOrigin\s*\(                    ## CORS dla wszystkich originów (SEC-12)
+*.cs        ::  \b(MD5|SHA1)\.(Create|HashData)        ## słaba funkcja skrótu (SEC-13)
+*.cs        ::  (FromSqlRaw|ExecuteSqlRaw)\w*\s*\(\s*\$"   ## SQL z interpolacją (SEC-22)
+*.ts        ::  bypassSecurityTrust\w+                 ## obejście sanitizera Angulara (SEC-11)
+*.ts        ::  \.innerHTML\s*=|\beval\s*\(            ## XSS / wykonywanie tekstu jako kodu (SEC-11)
+*.html      ::  \[innerHTML\]                          ## niezaufany HTML w szablonie (SEC-11)
+*           ::  -----BEGIN [A-Z ]*PRIVATE KEY-----     ## klucz prywatny w pliku (SEC-01)
+*           ::  \bAIza[0-9A-Za-z_\-]{35}\b             ## klucz API Google w pliku (SEC-01)
+Dockerfile  ::  ^\s*USER\s+root\b                      ## kontener jako root (OPS-01)
+*.dockerfile ::  ^\s*USER\s+root\b                     ## kontener jako root (OPS-01)
+
+# --- wyjątki nadane przez człowieka --------------------------------------------
+# allow  src/Api/Controllers/HealthController.cs  ::  \[AllowAnonymous\]
+
+# --- twoje wpisy ---------------------------------------------------------------
+# *Controller.cs  ::  \[AllowAnonymous\]               ## endpoint anonimowy wymaga zgody człowieka (SEC-03)
